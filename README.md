@@ -32,7 +32,7 @@ para configurar contas e operar a fila — ela roda como serviço separado
 (`email-relay-web`), pode ser desligada sem afetar o daemon da porta 25 e,
 por padrão, também responde no IP da rede local (`0.0.0.0:8501`).
 E o instalador deixa o comando **`mail`** e o **`/usr/sbin/sendmail`**
-(Checkmk/scripts) entregando neste relay, sem instalar Postfix.
+(scripts) entregando neste relay, sem instalar Postfix.
 O **`mailq`** também é do relay (lista a fila real) — sem isso, o `mailq`
 do Postfix (symlink para o `sendmail`) travaria lendo o stdin.
 
@@ -78,7 +78,7 @@ a unit `email-relay.service` (com `CAP_NET_BIND_SERVICE` para poder escutar
 na porta privilegiada 25 como usuário dedicado), instala a regra do rsyslog
 que grava a cópia dos logs do relay em `/var/log/mail.log`, instala a
 interface web (`email-relay-web.service`, Streamlit via `web_launcher.py`) e o
-`sendmail` local para `mail`/Checkmk e o `mailq` local (fila do relay), para e desabilita o Postfix e inicia os
+`sendmail` local para `mail`/scripts e o `mailq` local (fila do relay), para e desabilita o Postfix e inicia os
 serviços. Opções: `--port N`, `--host ENDEREÇO` (SMTP), `--web-host ENDEREÇO`
 e `--web-port N` (web; use `127.0.0.1` para restringir só a esta máquina),
 `--no-stop-postfix`, `--no-start`, `--uninstall`, `--purge`.
@@ -155,7 +155,7 @@ mostra os IPs da máquina e liga/desliga/reinicia cada serviço separadamente.
 > Sem autenticação local: na rede local, proteja com firewall/VPN. Quem
 > alcança a 8501 pode alterar contas e operar a fila.
 
-### Comando `mail` e Checkmk (`/usr/sbin/sendmail`)
+### Comando `mail` e `/usr/sbin/sendmail`
 
 Ferramentas clássicas não falam SMTP direto: chamam `/usr/sbin/sendmail` (e o
 `mail` do sistema usa esse mesmo binário). O instalador instala um `sendmail`

@@ -440,7 +440,7 @@ start_web_service() {
 
 install_sendmail() {
     # mail (GNU mailutils) + /usr/sbin/sendmail compativel entregando no relay
-    # local (via 127.0.0.1:${PORT}). E o caminho que mail, Checkmk/OMD e scripts usam.
+    # local (via 127.0.0.1:${PORT}). E o caminho que mail e scripts usam.
     # Nao instala Postfix: o shim sendmail_local.py faz a entrega via SMTP local.
     # Tambem instala o mailq local: o /usr/bin/mailq do Postfix e um symlink
     # para /usr/sbin/sendmail, entao sem isto `mailq` cairia no shim de envio
@@ -587,7 +587,7 @@ Proximos passos:
          ${INSTALL_DIR}/.venv/bin/python ${INSTALL_DIR}/main.py validate
   4) As aplicacoes continuam apontando para localhost:25, sem usuario/senha/TLS.
      Outras maquinas da rede podem usar <IP-da-maquina>:25 (aba Rede).
-     'mail' e /usr/sbin/sendmail (Checkmk/scripts) ja entregam no relay local.
+     'mail' e /usr/sbin/sendmail (scripts) ja entregam no relay local.
   5) Logs: journalctl -u ${UNIT_NAME} -f  e  /var/log/mail.log (rsyslog, facility mail)
      Fila:  main.py flush (entrega imediata) | main.py purge (limpar) | main.py retry ID
      Status/fila: sudo -u ${SERVICE_USER} env EMAIL_RELAY_CONFIG=${CONFIG_DIR}/config.json \\

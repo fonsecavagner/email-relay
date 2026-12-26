@@ -17,7 +17,7 @@ email-relay/
 ├── tui.py             # tela de configuração em modo texto (curses)
 ├── webui.py           # interface web Streamlit (porta 8501; serviço separado; abas Contas/Fila/Importar/Rede/Ajuda)
 ├── web_launcher.py    # sobe o Streamlit lendo web_listen_* do config (unit web)
-├── sendmail_local.py  # shim /usr/sbin/sendmail -> relay local (mail/Checkmk)
+├── sendmail_local.py  # shim /usr/sbin/sendmail -> relay local (mail/scripts)
 ├── mailq_local.py     # mailq local: lista a fila (spool) do relay; o shim roteia -bp/-bq para ele
 ├── install.sh         # instalador de sistema (systemd porta 25 + web 8501 em 0.0.0.0, rsyslog/mail.log, sendmail/mailq, sudoers da aba Configurações)
 ├── email-relay.service# units de referência (o instalador gera as reais)

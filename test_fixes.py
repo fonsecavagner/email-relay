@@ -90,8 +90,8 @@ class Delivery(Base):
         self.assertEqual(relay.resolve_recipients(["root@localhost"], {}, ""), ([], ["root@localhost"]))
 
     def test_from_keeps_display_name(self):
-        out = relay.rewrite_from(b"From: Checkmk <root@localhost>\r\n\r\nx\r\n", "mon@x.com")
-        self.assertIn(b"From: Checkmk <mon@x.com>", out)
+        out = relay.rewrite_from(b"From: Monitor Local <root@localhost>\r\n\r\nx\r\n", "mon@x.com")
+        self.assertIn(b"From: Monitor Local <mon@x.com>", out)
 
     def test_drop_folder_is_ingested(self):
         drop = self.tmp / "drop"

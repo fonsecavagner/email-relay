@@ -141,8 +141,8 @@ backoff. Em redes com IPv6 quebrado, confira também a preferência IPv4
 (seção 04) — timeouts/“STARTTLS não anunciado” com o Google/M365 costumam ser
 isso, não a conta.
 
-**O comando `mail` (ou o Checkmk) não envia, mas o relay está no ar.**
-`mail`, Checkmk/OMD e scripts não falam SMTP direto: chamam
+**O comando `mail` não envia, mas o relay está no ar.**
+`mail` e scripts não falam SMTP direto: chamam
 `/usr/sbin/sendmail`. Confira:
 
 ```bash

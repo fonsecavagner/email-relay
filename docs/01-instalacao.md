@@ -55,7 +55,7 @@ O que o `install.sh` faz, nesta ordem:
    ligar/desligar a exposição na rede e reiniciar os serviços pela tela;
 8. Instala o **`sendmail` local** (`/usr/sbin/sendmail` →
    `/usr/local/sbin/sendmail-relay`) e configura o comando `mail` para
-   entregar neste relay, para `mail`, **Checkmk** e scripts funcionarem sem
+   entregar neste relay, para `mail` e scripts funcionarem sem
    instalar Postfix. Também instala o **`mailq` local**
    (`/usr/local/sbin/mailq` → `mailq-relay`, que lista a fila real do
    relay) — sem isso, o `mailq` do Postfix (symlink para o `sendmail`)
@@ -121,7 +121,7 @@ journalctl -u email-relay -f
 sudo tail -f /var/log/mail.log   # copia dos logs via rsyslog (facility mail)
 curl -sk -o /dev/null -w '%{http_code}\n' https://127.0.0.1:8501/   # interface web (localhost)
 curl -sk -o /dev/null -w '%{http_code}\n' https://<IP-da-maquina>:8501/  # interface web (rede local)
-command -v mail; ls -la /usr/sbin/sendmail   # mail + sendmail (Checkmk) -> relay
+command -v mail; ls -la /usr/sbin/sendmail   # mail + sendmail (scripts) -> relay
 command -v mailq; sudo mailq                # fila do relay (precisa de sudo/leitura do spool)
 ```
 

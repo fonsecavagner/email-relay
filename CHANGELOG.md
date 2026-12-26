@@ -114,7 +114,7 @@ o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 - Serviço web **separado** do daemon (`email-relay-web.service`): pode ser
   ligado/desligado (`systemctl stop/start/disable/enable email-relay-web`)
   sem afetar o relay da porta 25.
-- Suporte a `mail` e `/usr/sbin/sendmail` (Checkmk/OMD/scripts):
+- Suporte a `mail` e `/usr/sbin/sendmail` (scripts):
   `sendmail_local.py` instalado como `/usr/local/sbin/sendmail-relay` e
   linkado em `/usr/sbin/sendmail`, entregando no relay local
   (`127.0.0.1:25`); `mail` (mailutils) configurado para usá-lo — sem
@@ -124,7 +124,7 @@ o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
 ### Corrigido
 
-- `mail`/Checkmk não enviavam mesmo com o relay no ar: faltavam o comando
+- `mail` e scripts não enviavam mesmo com o relay no ar: faltavam o comando
   `mail` e um `/usr/sbin/sendmail` válido (o do Postfix parado prendia a
   mensagem na fila morta). Agora ambos entregam no relay.
 

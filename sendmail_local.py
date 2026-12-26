@@ -5,7 +5,7 @@
 sendmail local mínimo: substituto de /usr/sbin/sendmail que entrega no
 Email Relay local (127.0.0.1:25), sem Postfix.
 
-Compatível com o uso clássico de `mail`, Checkmk/OMD e scripts:
+Compatível com o uso clássico de `mail` e scripts:
   - lê a mensagem de stdin (com headers, modo -t, ou sem headers com -f/-F);
   - destinatários: -t (headers To/Cc/Bcc), argumentos posicionais, ou -i/-oi/-oem/-odb ignorados;
   - envelope: -f remetente (ou MAIL FROM via -F nome), padrão root@localhost;

@@ -62,9 +62,9 @@ O relay responde `250` **somente depois de gravar a mensagem no spool** —
 uma vez aceita, ela não se perde se o processo cair: na próxima subida, o que
 estiver em `spool/cur/` volta para `spool/new/` e é reprocessado.
 
-### Comando `mail` e `/usr/sbin/sendmail` (Checkmk/scripts)
+### Comando `mail` e `/usr/sbin/sendmail` (scripts)
 
-Muitas ferramentas — o comando `mail`, o **Checkmk/OMD** e scripts em geral —
+Muitas ferramentas — o comando `mail` e scripts em geral —
 não falam SMTP direto: elas chamam o binário clássico **`/usr/sbin/sendmail`**
 (ou o `mail` do sistema, que por baixo usa esse mesmo `sendmail`). Sem esse
 binário, nada é entregue, mesmo com o relay no ar na porta 25.
@@ -79,7 +79,7 @@ esse `sendmail`. Com isso, funcionam sem nenhuma configuração extra:
 # comando mail (precisa de uma conta ativa cujo remetente bata com -r/From)
 printf 'corpo\n' | mail -s "Teste" -r svc@empresa.com.br destino@exemplo.com
 
-# estilo Checkmk/scripts: pipe para /usr/sbin/sendmail -t
+# estilo script: pipe para /usr/sbin/sendmail -t
 printf 'From: svc@empresa.com.br\nTo: destino@exemplo.com\nSubject: Teste\n\ncorpo\n' \
   | /usr/sbin/sendmail -t -i
 ```
