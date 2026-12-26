@@ -253,7 +253,9 @@ funções F6–F12 mudam conforme a aba.
 - Terminais sem UTF-8 (ou símbolos quebrados): `EMAIL_RELAY_TUI_ASCII=1`
   troca os símbolos por ASCII. O tamanho mínimo é 72x20.
 
-![Aba Contas da tela de configuração](../docs/img/tui-contas.png)
+![Aba Contas da tela de configuração](docs/img/tui-contas.png)
+
+![Aba Fila da tela de configuração](docs/img/tui-fila.png)
 
 ### Provedores e autenticação
 
