@@ -1,0 +1,36 @@
+[Unit]
+Description=Email Relay (SMTP 0.0.0.0:25 -> Microsoft 365 / Google / SMTP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Modelo de referencia. O install.sh gera a unit real em
+# /etc/systemd/system/email-relay.service com os caminhos do sistema.
+# A escuta (listen_host/listen_port) vem do config.json (padrao 0.0.0.0:25 =
+# localhost + rede local; a aba Rede da web altera e reinicia).
+User=emailrelay
+Group=emailrelay
+WorkingDirectory=/opt/email-relay
+Environment=EMAIL_RELAY_CONFIG=/etc/email-relay/config.json
+ExecStart=/opt/email-relay/.venv/bin/python main.py run
+Restart=on-failure
+RestartSec=3
+# Permite escutar na porta 25 (privilegiada) como usuario nao-root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/etc/email-relay -/var/spool/email-relay-drop
+StandardOutput=journal
+StandardError=journal
+# Logs do relay no journal com tag email-relay e facility mail: o journald
+# encaminha ao rsyslog (ForwardToSyslog) e a regra instalada grava a copia
+# do relay em /var/log/mail.log, como o Postfix.
+SyslogIdentifier=email-relay
+SyslogFacility=mail
+
+[Install]
+WantedBy=multi-user.target

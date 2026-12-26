@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt
+      - name: Compilar
+        run: python3 -m py_compile main.py config.py relay.py tui.py webui.py web_launcher.py test_e2e.py test_webui.py test_fixes.py
+      - name: Teste ponta a ponta (provedor falso local)
+        run: python3 test_e2e.py
+      - name: Testes de regressao
+        run: python3 test_fixes.py
+      - name: Teste da interface web (Streamlit AppTest, sem servidor)
+        run: python3 test_webui.py
+      - name: Sintaxe do instalador
+        run: bash -n install.sh

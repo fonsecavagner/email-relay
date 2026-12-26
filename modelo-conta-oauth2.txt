@@ -1,0 +1,37 @@
+# ============================================================
+#  Email Relay - modelo de conta OAuth2 (Microsoft 365 / Google)
+#  Copie este arquivo, preencha os valores e importe com:
+#     python3 main.py import-oauth2 caminho\do\arquivo.txt
+#  Linhas comecando com # sao comentarios. Uma conta por arquivo.
+# ============================================================
+
+# Provedor: microsoft365 | google | custom   (obrigatorio)
+provider=microsoft365
+
+# Nome da conta (opcional; padrao = usuario)
+name=
+
+# E-mail da caixa / usuario SMTP (obrigatorio)
+username=usuario@empresa.com.br
+
+# Remetente (From). Opcional: padrao = usuario.
+from_address=
+
+# --- OAuth2 ---
+# Client ID do app registrado (obrigatorio)
+client_id=
+# Client Secret: obrigatorio no Google; no Microsoft 365 so se o app tiver segredo.
+client_secret=
+# Tenant Microsoft: common | consumers | <dominio>.onmicrosoft.com (padrao: common)
+tenant=common
+# Refresh token obtido no fluxo OAuth2 (obrigatorio)
+refresh_token=
+
+# --- Opcionais (padroes do provedor quando vazios) ---
+# host=
+# port=
+# security=starttls   (starttls | ssl | none)
+# timeout=20
+# verify_tls=true
+enabled=true
+is_default=false

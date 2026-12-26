@@ -1,0 +1,197 @@
+# Changelog
+
+Todas as mudanças relevantes deste projeto são documentadas aqui.
+O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
+o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
+
+## [1.3.0] - 2026-12-25
+
+### Segurança
+- Web com senha (scrypt) e HTTPS; segredos salvos não voltam ao navegador e não
+  podem ser redirecionados a outro servidor sem redigitar.
+- SMTP com redes permitidas, limites de taxa, conexões, linha e destinatários.
+- Código instalado pertence ao root; unit SMTP endurecida.
+
+### Corrigido
+- Reenvio a destinatários já entregues; DATA truncado enfileirado.
+- Erros temporários tratados como definitivos; failover entre contas.
+- Conta perdida na renovação de token; fantasmas na fila; nome do remetente.
+- Aba Rede vazia; rsyslog não instalado; atualização reabria a rede;
+  sendmail do Postfix apagado; pacote do comando `mail`; token por IPv4.
+
+### Adicionado
+- Painel, fila e histórico com busca; OAuth2 pela web; aliases e administrador;
+  workers, cache de token e reuso de conexão; fila local quando o daemon para;
+  `email-relay web on|off|password`; `test_fixes.py`.
+
+## [1.2.3] - 2026-12-25
+
+### Corrigido
+
+- **Múltiplos destinatários colados por vírgula** (`"a@ex.com,b@ex.com"`
+  num argumento só, típico de `mail -s assunto "a@ex.com,b@ex.com"`, ou
+  um `RCPT TO` malformado) eram gravados na fila como **um único
+  destinatário** e o provedor devolvia `501 5.1.3 Invalid address`,
+  jogando a mensagem para `dead/`. Agora `relay.split_recipients()`
+  separa em `,`/`;` fora de `<...>` (preservando `Nome <email>`),
+  deduplica e é aplicada nas três camadas: no shim de `sendmail`
+  (argumentos posicionais e headers), no `RCPT` do servidor SMTP local
+  e no `enqueue`/envio upstream do spool — inclusive mensagens antigas
+  já mortas, cujo `retry` passa a entregar para cada endereço separado.
+  Regressão coberta em `test_e2e.py`.
+
+## [1.2.2] - 2026-12-25
+
+### Corrigido
+
+- Comando **`mailq` travava** esperando mensagem no stdin
+  (`sys.stdin.buffer.read()`, Ctrl+C mostrava o traceback): o
+  `/usr/bin/mailq` do Postfix é um symlink para `/usr/sbin/sendmail`, que
+  passou a ser o shim de envio do relay — então o `mailq` “enviava” em vez
+  de listar a fila. Agora o instalador instala um **`mailq` local**
+  (`/usr/local/sbin/mailq` → `mailq-relay`, novo `mailq_local.py`) que
+  lista a fila real do relay (`new/`/`cur/`/`dead/`, `--dead`, `-v` e
+  detalhe por ID), e o shim roteia `sendmail -bp`/`-bq`/`-bl`/`-bv` e a
+  invocação como `mailq`/`postqueue` (inclusive `/usr/bin/mailq` direto)
+  para ele, sem nunca ler o stdin.
+- Como root, o `mailq` procurava a fila em `~/.config/email-relay/spool`
+  (vazio) em vez da fila do serviço; agora resolve para
+  `/etc/email-relay/config.json` quando ele existe (respeitando
+  `$EMAIL_RELAY_CONFIG` e spool de usuário com mensagens).
+- Como usuário comum sem sudo, o spool do serviço (`/etc/email-relay/spool`,
+  dono `emailrelay`) não é legível: o `mailq` agora avisa
+  “rode com `sudo mailq`” em vez de lançar traceback de permissão —
+  inclusive quando o próprio `stat` do config do serviço falha.
+
+## [1.2.1] - 2026-12-25
+
+### Corrigido
+
+- Interface web quebrava ao abrir (`StopIteration`) quando havia conta
+  cadastrada mas **nenhuma marcada como padrão**: a seleção inicial usava
+  `next(gerador) or contas[0]`, e o `next` lançava exceção antes do `or`.
+  Agora usa `next(gerador, contas[0])`. Novo `test_webui.py` (AppTest)
+  cobre esse cenário e roda na CI.
+- Botão **Enviar teste** da web sempre enviava para a própria conta em
+  edição. Agora há o seletor **“Enviar teste para”**: qualquer conta
+  cadastrada ou um e-mail digitado (`✏️ Outro e-mail`).
+
+## [1.2.0] - 2026-12-25
+
+### Adicionado
+
+- Escuta em **todas as interfaces (`0.0.0.0`) por padrão**, tanto no SMTP
+  (porta 25) quanto na interface web (porta 8501): além de `127.0.0.1`, o
+  relay e a tela passam a responder também no **IP da rede local**, para
+  outras máquinas enviarem e acessarem a configuração. Novos campos
+  `web_listen_host`/`web_listen_port` no `config.json`; o instalador ganha
+  `--web-host`/`--web-port` (além de `--host` para o SMTP).
+- Aba **Rede** na interface web: mostra os IPs locais e o bind atual das
+  portas 25/8501, **liga/desliga a exposição na rede** (`0.0.0.0` ×
+  `127.0.0.1`) salvando no config e reiniciando os serviços pela própria
+  tela, e liga/desliga/reinicia `email-relay` e `email-relay-web`
+  separadamente. Instalador instala sudoers restrito
+  (`/etc/sudoers.d/email-relay-web`): só `restart`/`stop`/`start` dessas
+  duas units, sem senha.
+- `web_launcher.py`: a unit web passa a ler o bind do `config.json`, para a
+  troca pela aba Rede valer sem editar a unit na mão.
+
+### Alterado
+
+- Padrão de escuta de `127.0.0.1` para `0.0.0.0` (SMTP 25 e web 8501) no
+  código, no instalador e nas units de referência; `main.py status` mostra
+  as duas escutas. Sem autenticação local, proteja com firewall/VPN —
+  restringir a `127.0.0.1` continua a um clique na aba Rede.
+
+## [1.1.0] - 2026-12-25
+
+### Adicionado
+
+- Interface web amigável em Streamlit (`webui.py`) na porta **8501**
+  (`http://127.0.0.1:8501`): abas Contas (criar/editar, Salvar, Validar,
+  Enviar teste, Excluir), Fila (flush, limpar `dead`/tudo, `retry` por
+  mensagem) e Importar (.txt). Usa o mesmo `config.json` e a mesma fila.
+- Serviço web **separado** do daemon (`email-relay-web.service`): pode ser
+  ligado/desligado (`systemctl stop/start/disable/enable email-relay-web`)
+  sem afetar o relay da porta 25.
+- Suporte a `mail` e `/usr/sbin/sendmail` (Checkmk/OMD/scripts):
+  `sendmail_local.py` instalado como `/usr/local/sbin/sendmail-relay` e
+  linkado em `/usr/sbin/sendmail`, entregando no relay local
+  (`127.0.0.1:25`); `mail` (mailutils) configurado para usá-lo — sem
+  instalar Postfix.
+- Dependência `streamlit>=1.37` em `requirements.txt`; instalador atualiza
+  as dependências do venv a cada execução.
+
+### Corrigido
+
+- `mail`/Checkmk não enviavam mesmo com o relay no ar: faltavam o comando
+  `mail` e um `/usr/sbin/sendmail` válido (o do Postfix parado prendia a
+  mensagem na fila morta). Agora ambos entregam no relay.
+
+## [1.0.1] - 2026-12-25
+
+### Adicionado
+
+- Operação da fila por CLI e pela tela: `flush` (entrega imediata, zera o
+  backoff), `purge` (limpa `dead/` por padrão; `--new` inclui pendentes;
+  `--yes` dispensa confirmação) e `retry ID` (torna uma mensagem devida
+  agora, inclusive tirando de `dead/`); botões **Flush fila** (F9) e
+  **Limpar fila** (F10, confirmação em dois cliques) na tela de configuração.
+- Logs do serviço também em `/var/log/mail.log` via rsyslog (facility
+  `mail`, como o Postfix): unit com `SyslogIdentifier=email-relay` +
+  `SyslogFacility=mail`, regra `/etc/rsyslog.d/30-email-relay.conf` sem
+  duplicar no `/var/log/syslog`, instalada e removida pelo `install.sh`.
+- Documentação atualizada (README e seções 01/02/04/05/07) com fila, logs,
+  IPv4 e envio manual ao Git.
+
+### Corrigido
+
+- **Mensagens aceitas não saíam da máquina** em redes com IPv6 quebrado: a
+  conexão com o provedor agora resolve o host preferindo IPv4 (`AF_INET`),
+  o que elimina timeouts e o falso “STARTTLS não anunciado” com
+  Google/Microsoft 365.
+- Erros permanentes de autenticação/entrega (token inválido, `535`, 5xx) vão
+  direto para `spool/dead/` na primeira tentativa, sem consumir retries.
+- `mail.log` vazio: removido o envio via `/dev/log` (`SysLogHandler`), que o
+  journald não repassa ao rsyslog; corrigidos a propriedade da regra
+  (`$syslogfacility == '2'`) e o dono de `/var/log/mail.log`
+  (`syslog:adm`), cuja permissão suspendia a action do rsyslog.
+
+### Removido
+
+- Handler syslog para `/dev/log` no `main.py` (log único em stderr/journal;
+  a cópia no `mail.log` vem do rsyslog).
+
+## [1.0.0] - 2026-12-25
+
+### Adicionado
+
+- Servidor SMTP local em Python escutando em `127.0.0.1:25` (como um Postfix
+  local), sem autenticação local, para as aplicações da máquina;
+- Fila em disco (spool `new`/`cur`/`dead`) com retry/backoff exponencial,
+  fallback entre contas e reescrita do `From` para o remetente da conta;
+- Múltiplas contas com presets Microsoft 365, Google e personalizado;
+  autenticação por senha ou OAuth2 (XOAUTH2), com renovação e persistência
+  automática de refresh tokens rotacionados;
+- Tela de configuração em modo texto (curses) com botões Salvar, Validar,
+  Enviar teste, Nova, Excluir, Obter token (fluxo OAuth2 guiado) e
+  Importar txt;
+- Importação de contas OAuth2 a partir de arquivo `.txt`
+  (`import-oauth2`, botão F8) com modelo gerável (`oauth2-template`) e arquivo
+  `modelo-conta-oauth2.txt`;
+- Segredos criptografados em repouso (Fernet, chave `secret.key` 0600);
+- Instalador de sistema `install.sh`: usuário dedicado, unit systemd com
+  `CAP_NET_BIND_SERVICE` para a porta 25, parada do Postfix, atualização
+  preservando config/fila e desinstalação com restauração do Postfix;
+- Documentação completa em `docs/` (instalação, uso, importação,
+  configuração, operação, segurança e desenvolvimento);
+- Licença **AGPL-3.0-or-later**, `CITATION.cff`, templates de issue/PR e CI
+  com teste ponta a ponta.
+
+[1.2.2]: https://github.com/vagnerfonseca/email-relay/releases/tag/v1.2.2
+[1.2.3]: https://github.com/vagnerfonseca/email-relay/releases/tag/v1.2.3
+[1.2.1]: https://github.com/vagnerfonseca/email-relay/releases/tag/v1.2.1
+[1.2.0]: https://github.com/vagnerfonseca/email-relay/releases/tag/v1.2.0
+[1.1.0]: https://github.com/vagnerfonseca/email-relay/releases/tag/v1.1.0
+[1.0.1]: https://github.com/vagnerfonseca/email-relay/releases/tag/v1.0.1
+[1.0.0]: https://github.com/vagnerfonseca/email-relay/releases/tag/v1.0.0

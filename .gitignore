@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Configuracao local, segredos e fila (NUNCA versionar)
+config.json
+secret.key
+spool/
+*.eml
+*.json.tmp
+
+# Arquivos de conta com tokens (NUNCA versionar os preenchidos)
+conta*.txt
+contas*.txt
+**/conta*.txt
+
+# Editores / SO
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Logs e temporarios
+*.log
+/tmp/

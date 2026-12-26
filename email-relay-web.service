@@ -1,0 +1,27 @@
+[Unit]
+Description=Email Relay — interface web (Streamlit, porta 8501)
+After=network-online.target email-relay.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Modelo de referencia. O install.sh gera a unit real em
+# /etc/systemd/system/email-relay-web.service com os caminhos do sistema.
+# A escuta vem de web_listen_host/web_listen_port no config.json, lidos pelo
+# web_launcher.py (padrao 0.0.0.0:8501 = localhost + rede local; a aba Rede
+# da web altera e reinicia). O install.sh tambem instala um sudoers restrito
+# (/etc/sudoers.d/email-relay-web) para a aba Rede poder reiniciar os servicos.
+User=emailrelay
+Group=emailrelay
+WorkingDirectory=/opt/email-relay
+Environment=EMAIL_RELAY_CONFIG=/etc/email-relay/config.json
+ExecStart=/opt/email-relay/.venv/bin/python web_launcher.py
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=email-relay-web
+SyslogFacility=mail
+
+[Install]
+WantedBy=multi-user.target
