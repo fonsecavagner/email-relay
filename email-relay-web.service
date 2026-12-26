@@ -23,7 +23,10 @@ Restart=on-failure
 RestartSec=3
 # Endurecimento do processo da tela. NoNewPrivileges NÃO entra aqui: a aba
 # Rede usa um sudoers restrito para reiniciar os dois serviços.
+# ReadWritePaths: sem ele, ProtectSystem=strict deixa /etc somente leitura e
+# a tela não consegue gravar config, idioma, senha, contas ou traduções (EROFS).
 ProtectSystem=strict
+ReadWritePaths=/etc/email-relay -/var/spool/email-relay-drop
 ProtectHome=true
 PrivateTmp=true
 UMask=0077

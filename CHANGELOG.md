@@ -4,6 +4,24 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.7.1] - 2026-12-26
+
+### Corrigido
+- **Tela web não gravava nada como serviço** (`OSError: [Errno 30] Read-only
+  file system` ao trocar o idioma): a unit `email-relay-web.service` tinha
+  `ProtectSystem=strict` sem `ReadWritePaths`, então `/etc/email-relay` ficava
+  somente leitura. A unit (e a gerada pelo `install.sh`) agora libera o
+  config e a fila de queda. Afetava idioma, senha, contas e traduções.
+- Se o config ainda estiver somente leitura, a web não mostra mais traceback:
+  o idioma vale só para a tela atual, com aviso e o comando
+  `sudo email-relay language CÓDIGO`; as demais gravações mostram um aviso
+  explicando como corrigir. `email-relay language` mostra erro claro.
+- `test_webui.py`: novo cenário `somente-leitura`; `test_hardening.py`
+  confere o `ReadWritePaths` das units e do `install.sh`.
+
+Para atualizar: `cd /opt/email-relay && sudo git pull && sudo ./install.sh`
+(regenera a unit) e depois `sudo systemctl restart email-relay-web`.
+
 ## [1.7.0] - 2026-12-26
 
 ### Idiomas (i18n)
