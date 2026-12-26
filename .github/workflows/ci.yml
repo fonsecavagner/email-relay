@@ -58,7 +58,8 @@ jobs:
       - name: ShellCheck
         run: |
           bash -n install.sh scripts/publish_site.sh
-          shellcheck -S warning install.sh scripts/publish_site.sh
+          sh -n scripts/relay
+          shellcheck -S warning install.sh scripts/publish_site.sh scripts/relay
 
   site:
     name: Site (branch gh-pages)

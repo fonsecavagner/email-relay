@@ -199,12 +199,24 @@ sudo -u emailrelay env EMAIL_RELAY_CONFIG=/etc/email-relay/config.json \
 ### Rodando a tela como serviço
 
 A tela precisa de um terminal (TTY) e roda como o **mesmo usuário do serviço**,
-para ler/gravar o mesmo config:
+para ler/gravar o mesmo config. O comando curto **`relay`** (instalado pelo
+`install.sh` em `/usr/local/bin/relay`) faz isso com ou sem sudo:
+
+```bash
+relay ui        # ou só: relay
+relay tui       # o mesmo
+```
+
+Equivalente completo (funciona sem o `install.sh`):
 
 ```bash
 sudo -u emailrelay env EMAIL_RELAY_CONFIG=/etc/email-relay/config.json \
   /opt/email-relay/.venv/bin/python /opt/email-relay/main.py ui
 ```
+
+Os demais comandos seguem o mesmo atalho: `relay validate [CONTA]`,
+`relay send-test [CONTA]`, `relay status`, `relay flush`, `relay retry ID`,
+`relay purge --yes`. Vale também `sudo email-relay <comando>`.
 
 O servidor em execução **relê o `config.json` quando ele muda** — salvar uma
 conta pela tela ou importar um `.txt` não exige reiniciar o serviço (a

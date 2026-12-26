@@ -123,8 +123,32 @@ Outros comandos: `status` (escuta, contas e fila), `list` (contas cadastradas),
 `oauth2-template [SAIDA]` (modelo do .txt OAuth2),
 `import-oauth2 ARQUIVO.txt [--validate]` e os de operação da fila:
 `flush` (entrega imediata, zera o backoff), `purge` (limpa a fila) e
-`retry ID` (torna uma mensagem devida agora). Como serviço, rode-os como o
-usuário do serviço, por exemplo:
+`retry ID` (torna uma mensagem devida agora).
+
+**No servidor instalado**, use o comando curto **`relay`** — ele roda como
+o usuário do serviço, com o config de `/etc/email-relay`, e pede a senha do
+sudo sozinho se você não for root:
+
+```bash
+relay                        # tela de configuração (o mesmo que relay ui)
+relay validate               # valida a conta padrão (ou: relay validate "Financeiro")
+relay send-test              # envia um e-mail de teste
+relay status                 # escuta, contas e fila
+relay flush                  # entrega imediata da fila
+relay --help                 # todos os comandos
+```
+
+Também funciona `sudo email-relay ui` / `sudo email-relay validate`
+(o wrapper `/usr/local/sbin/email-relay` que o `install.sh` cria). Se
+preferir, crie atalhos no `~/.bashrc`:
+
+```bash
+alias relayui='relay ui'
+alias relayval='relay validate'
+```
+
+Se preferir rodar direto do código (instalação manual, sem `install.sh`),
+use o caminho completo:
 
 ```bash
 sudo -u emailrelay env EMAIL_RELAY_CONFIG=/etc/email-relay/config.json \

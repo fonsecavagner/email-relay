@@ -4,6 +4,21 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.6.1] - 2026-12-26
+
+### Comandos mais curtos
+- Novo comando **`relay`** (`/usr/local/bin/relay`, instalado pelo
+  `install.sh`): roda qualquer comando do `main.py` como o usuário do
+  serviço, com o config de `/etc/email-relay`, **com ou sem sudo** — sem
+  sudo, ele mesmo pede a senha. Exemplos:
+  `relay ui` (tela de configuração), `relay validate [CONTA]`,
+  `relay send-test [CONTA]`, `relay status`, `relay flush`, `relay retry ID`.
+  Sem argumento abre a tela; `relay --help` mostra todos os comandos.
+- `main.py tui` como atalho de `main.py ui`.
+- O `/usr/local/sbin/email-relay` (já instalado) continua valendo:
+  `sudo email-relay ui`, `sudo email-relay validate`.
+- `--uninstall` remove agora sempre os atalhos `email-relay` e `relay`.
+
 ## [1.6.0] - 2026-12-26
 
 ### Interface

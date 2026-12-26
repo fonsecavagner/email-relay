@@ -84,7 +84,19 @@ aba **Configurações** da web ou `--host 127.0.0.1 --web-host 127.0.0.1`).
 | `-h`, `--help` | Mostra a ajuda |
 
 Rodar o instalador de novo **atualiza o código preservando**
-`config.json`, `secret.key` e o spool — é o caminho seguro de upgrade.
+`config.json`, `secret.key` e o spool — é o caminho seguro de upgrade:
+
+```bash
+cd /caminho/para/email-relay      # onde você clonou o repositório
+git pull
+sudo ./install.sh                 # copia o código novo e reinicia o serviço
+relay status                      # confere (novo comando curto, ver seção 02)
+```
+
+Se a tela `relay ui` (ou `sudo email-relay ui`) ainda mostrar a versão
+antiga, é porque o `/opt/email-relay` não foi atualizado: rode o
+`install.sh` acima (ou baixe o `.zip` da versão e rode o `install.sh` de
+dentro dele).
 
 > **Atenção:** o instalador para o Postfix antes de subir o relay. Se o
 > relay ainda não tiver nenhuma conta cadastrada, os e-mails das aplicações

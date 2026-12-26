@@ -324,6 +324,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("ui", help="abre a tela de configuração")
+    sub.add_parser("tui", help="o mesmo que ui (atalho)")
     sub.add_parser("run", help="inicia o servidor SMTP local")
     sub.add_parser("status", help="mostra escuta, contas e fila")
     sub.add_parser("list", help="lista as contas")
@@ -363,6 +364,7 @@ def main(argv=None):
         "import-oauth2": cmd_import_oauth2,
         "oauth2-template": cmd_oauth2_template,
         "ui": cmd_ui,
+        "tui": cmd_ui,
         "run": cmd_run,
         "status": cmd_status,
         "list": cmd_list,
