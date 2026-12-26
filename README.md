@@ -27,7 +27,7 @@ padrão) falhar, as demais contas ativas são tentadas em seguida. Mensagens que
 esgotam as tentativas — ou que falham com erro permanente de
 autenticação/entrega (ex.: token inválido, `535`) — ficam em `spool/dead/`
 para inspeção manual, sem consumir retries inúteis. A fila pode ser operada
-por linha de comando (`flush`, `purge`, `retry`) e pela tela (F9/F10).
+por linha de comando (`flush`, `purge`, `retry`) e pela tela (aba Fila).
 
 As conexões com os provedores preferem **IPv4** (necessário para Google e
 Microsoft 365 em redes com IPv6 quebrado) e os logs do serviço vão para o
@@ -189,25 +189,47 @@ sudo mailq <ID>       # detalhe de uma mensagem
 
 ### A tela de configuração (`ui`)
 
-- **Tab / Shift-Tab** alterna o foco: lista de contas → campos → botões.
-- **Seta cima/baixo** navega; **esquerda/direita** ajusta provedor, segurança e
-  autenticação; **Espaço** liga/desliga sim/não; o mouse também funciona.
-- Botões (também por tecla): **Salvar** (F2), **Validar** (F3), **Enviar
-  teste** (F4), **Nova** (F5), **Excluir** (F6, dois cliques para confirmar),
-  **Obter token** (F7, fluxo OAuth2), **Importar txt** (F8, conta OAuth2 a
-  partir de arquivo .txt), **Flush fila** (F9, entrega imediata da fila),
-  **Limpar fila** (F10, apaga `dead/`+`new/` com confirmação em dois cliques),
-  **Voltar** (Esc).
-- Campos por conta: nome, provedor, host, porta, segurança (STARTTLS/SSL/
-  nenhuma), usuário, remetente (From), método de autenticação (senha ou
-  OAuth2), senha/senha de app, Client ID, Client Secret, Tenant Microsoft,
-  Refresh Token, timeout, verificar certificado TLS, ativa e padrão.
+A tela segue o mesmo modelo da interface web: cinco abas no topo —
+**1 Início**, **2 Contas**, **3 Fila**, **4 Histórico** e **5 Ajuda**. A
+barra de status diz onde você está (seta antes da linha de teclas) e as
+funções F6–F12 mudam conforme a aba.
+
+| Aba | O que mostra | Funções |
+|---|---|---|
+| 1 Início | Situação do relay em uma linha (SMTP, contas prontas, falhas), números de 24 h, último envio, último erro, exemplo de configuração das aplicações e registro de atividade | F6 Nova conta · F9 Enviar pendentes agora |
+| 2 Contas | Lista com ● ativa / ◐ pausada / ⚠ incompleta e ★ padrão; formulário em seções (Conexão, Identificação, Autenticação, Opções) com só os campos que valem para o provedor | F6 Nova · F7 Salvar · F8 Validar · F9 Enviar teste · F10 Excluir · F11 Obter token · F12 Importar .txt |
+| 3 Fila | Grupos Com falha / Aguardando / Enviando com contagem, tabela e detalhe da mensagem (erro e próxima tentativa) | F6 Enviar pendentes agora · F7 Tentar de novo · F8 Apagar mensagem · F9 Limpar fila |
+| 4 Histórico | Últimos envios com data, destinatário, assunto, tamanho e conta | F7 Atualizar |
+| 5 Ajuda | Primeiros passos, o que fazer quando algo falha e todas as teclas | F7 Atualizar |
+
+- **Tab / Shift-Tab** alterna a área em foco (abas → conteúdo → botões);
+  **1–5** (ou F1–F5) vão direto para uma aba; **←→** também trocam de aba.
+- **Enter** abre a conta selecionada ou aciona o botão em foco; **↑↓**
+  navega; **←→** ajusta provedor, segurança e autenticação; **Espaço**
+  liga/desliga sim/não; **Home/End** vão ao início/fim do campo.
+- **/** busca contas, mensagens da fila ou envios do histórico;
+  **?** abre a ajuda rápida; **Esc** fecha a janela, volta um nível ou sai
+  — se houver alteração não salva, a tela pergunta se quer **Salvar**,
+  **Descartar** ou **Cancelar**.
+- **F10 Excluir**, **F8 Apagar mensagem** e **F9 Limpar fila** pedem
+  confirmação numa janela; Esc cancela.
 - **Validar** conecta no provedor e autentica **sem** enviar e-mail;
   **Enviar teste** envia uma mensagem para o próprio remetente da conta.
-- Senhas, client secrets e refresh tokens são gravados criptografados
-  (`enc:v1:...`) no `config.json`; a chave fica em `secret.key` ao lado dele
-  (permissão `0600`). Faça backup dos dois juntos — sem a chave, os segredos
-  não podem ser lidos.
+- O mouse funciona: clique nas abas, contas, campos, mensagens e botões.
+- Senhas, client secrets e refresh tokens aparecem mascarados e são
+  gravados criptografados (`enc:v1:...`) no `config.json`; a chave fica em
+  `secret.key` ao lado dele (permissão `0600`). Faça backup dos dois juntos
+  — sem a chave, os segredos não podem ser lidos.
+- Campos por conta: provedor, servidor, porta, segurança
+  (STARTTLS/SSL/nenhuma), verificar certificado, nome, e-mail da caixa,
+  remetente (From), autenticação (OAuth2 ou senha), senha/senha de app,
+  Client ID, Client Secret, Tenant Microsoft, Refresh Token, timeout, ativa
+  e padrão. Trocar o **provedor** preenche servidor, porta e segurança com
+  os padrões dele.
+- Terminais sem UTF-8 (ou símbolos quebrados): `EMAIL_RELAY_TUI_ASCII=1`
+  troca os símbolos por ASCII. O tamanho mínimo é 72x20.
+
+![Aba Contas da tela de configuração](../docs/img/tui-contas.png)
 
 ### Provedores e autenticação
 
@@ -284,7 +306,7 @@ Importação:
 .venv/bin/python main.py import-oauth2 conta.txt --validate # importa e valida na hora
 ```
 
-Na tela, o botão **Importar txt** (F8) pede o caminho do arquivo e faz o
+Na tela, o botão **Importar .txt** (F12, aba Contas) pede o caminho do arquivo e faz o
 mesmo. Detalhes do comportamento:
 
 - A conta é gravada no `config.json` com os segredos **criptografados**; o

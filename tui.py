@@ -2,129 +2,348 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Vagner Fonseca <vagner@vagner.net.br>
 """
-Tela em modo texto (curses) para configurar as contas do Email Relay.
+Tela em modo texto (curses) do Email Relay, no mesmo modelo da interface web.
 
 Uso:  python3 main.py ui        (ou: python3 tui.py)
 
-Teclas:
-  Tab / Shift-Tab ........ alterna o foco (lista de contas, campos, botões)
-  Seta cima/baixo ....... navega na lista / entre os campos
-  Seta esquerda/direita . ajusta escolhas (provedor, segurança, autenticação)
-                          e move o cursor em campos de texto
-  Espaço / Enter ........ liga/desliga sim/não; Enter também confirma
-  F2 Salvar | F3 Validar | F4 Enviar teste | F5 Nova conta
-  F6 Excluir | F7 Obter token OAuth2 | F8 Importar .txt OAuth2
-  F9 Flush da fila | F10 Limpar fila (2x confirma) | Esc Voltar/sair
-O mouse também funciona: clique numa conta, num campo ou num botão.
+Abas (as mesmas da web):  1 Início · 2 Contas · 3 Fila · 4 Histórico · 5 Ajuda
+
+Navegação
+  Tab / Shift-Tab ....... próxima área (abas → conteúdo → ações)
+  Setas ................. navegam; ←/→ trocam de aba, ajustam escolhas e
+                          movem o cursor; 1-5 vão direto para uma aba
+  Enter ................. ativa (abre a conta, aciona o botão em foco)
+  / ..................... buscar (Contas, Fila, Histórico)
+  ? ..................... ajuda rápida com todas as teclas
+  Esc ................... fecha a janela, volta um nível ou sai (avisa se
+                          houver alteração não salva)
+Ações da aba Contas:  F6 Nova · F7 Salvar · F8 Validar · F9 Enviar teste
+                      F10 Excluir (pede confirmação) · F11 Obter token ·
+                      F12 Importar .txt
+Ações da aba Fila:    F6 Enviar pendentes agora · F7 Tentar de novo ·
+                      F8 Apagar mensagem · F9 Limpar fila
+O mouse funciona: clique nas abas, contas, campos, mensagens e botões.
+Defina EMAIL_RELAY_TUI_ASCII=1 para terminais sem UTF-8.
 """
 from __future__ import annotations
 
 import copy
 import curses
+import locale
+import os
+import select
+import socket
+import sys
 import threading
+import time
+from datetime import datetime
 
 from config import (
     PRESETS,
     PROVIDER_ORDER,
+    PROVIDER_SHORT,
     ConfigStore,
     account_from,
+    account_problems,
     google_auth_url,
     google_exchange_code,
     load_oauth2_txt,
+    local_ipv4_addresses,
     microsoft_device_poll,
     microsoft_device_start,
     new_account,
+    normalize_listen_host,
+    spool_dir_for,
     validate_account,
 )
 
-SECURITY_ORDER = ["starttls", "ssl", "none"]
-AUTH_ORDER = ["password", "oauth2"]
-
-FIELDS = [
-    ("name", "Nome da conta", "text"),
-    ("provider", "Provedor", "choice"),
-    ("host", "Servidor SMTP", "text"),
-    ("port", "Porta", "int"),
-    ("security", "Segurança", "choice"),
-    ("username", "Usuário (e-mail)", "text"),
-    ("from_address", "Remetente (From)", "text"),
-    ("auth_method", "Autenticação", "choice"),
-    ("password", "Senha / senha de app", "secret"),
-    ("client_id", "Client ID (OAuth2)", "text"),
-    ("client_secret", "Client Secret (OAuth2)", "secret"),
-    ("tenant", "Tenant Microsoft", "text"),
-    ("refresh_token", "Refresh Token (OAuth2)", "secret"),
-    ("timeout", "Timeout (seg)", "int"),
-    ("verify_tls", "Verificar certificado TLS", "bool"),
-    ("enabled", "Conta ativa", "bool"),
-    ("is_default", "Conta padrão", "bool"),
-]
-
-BUTTONS = ["Salvar", "Validar", "Enviar teste", "Nova", "Excluir", "Obter token", "Importar txt", "Flush fila", "Limpar fila", "Voltar"]
-BUTTON_KEYS = {
-    curses.KEY_F2: "Salvar",
-    curses.KEY_F3: "Validar",
-    curses.KEY_F4: "Enviar teste",
-    curses.KEY_F5: "Nova",
-    curses.KEY_F6: "Excluir",
-    curses.KEY_F7: "Obter token",
-    curses.KEY_F8: "Importar txt",
-    curses.KEY_F9: "Flush fila",
-    curses.KEY_F10: "Limpar fila",
-}
-
+APP_VERSION = "1.6.0"
 GOOGLE_REDIRECT = "http://localhost:53682/"
+MIN_H, MIN_W = 20, 72
+
+SECURITY_ORDER = ["starttls", "ssl", "none"]
+SECURITY_LABEL = {"starttls": "STARTTLS", "ssl": "SSL/TLS", "none": "Sem criptografia"}
+AUTH_ORDER = ["oauth2", "password"]
+AUTH_LABEL = {"oauth2": "OAuth2 (token)", "password": "Senha"}
+
+TABS = [("home", "Início"), ("accounts", "Contas"), ("queue", "Fila"),
+        ("history", "Histórico"), ("help", "Ajuda")]
+FOCUS_TABS, FOCUS_BODY, FOCUS_ACTIONS = 0, 1, 2
+
+QUEUE_GROUPS = [("dead", "Com falha"), ("new", "Aguardando"), ("cur", "Enviando")]
 
 
-def _cycle(order, current, step):
+class Field:
+    """Campo do formulário de conta (com visibilidade condicional)."""
+
+    __slots__ = ("key", "label", "kind", "section", "hint", "when")
+
+    def __init__(self, key, label, kind, section, hint="", when=None):
+        self.key, self.label, self.kind = key, label, kind
+        self.section, self.hint = section, hint
+        self.when = when or (lambda acc: True)
+
+
+def _is_oauth(acc):
+    return (acc.get("auth_method") or "password") == "oauth2"
+
+
+ALL_FIELDS = [
+    Field("provider", "Provedor", "choice", "Conexão",
+          "Escolher o provedor preenche servidor, porta e segurança."),
+    Field("host", "Servidor SMTP", "text", "Conexão", "Ex.: smtp.office365.com"),
+    Field("port", "Porta", "int", "Conexão", "587 (STARTTLS) · 465 (SSL/TLS) · 25 (sem criptografia)"),
+    Field("security", "Segurança", "choice", "Conexão",
+          "STARTTLS: começa em claro e sobe para TLS. SSL/TLS: TLS desde o início."),
+    Field("verify_tls", "Verificar certificado TLS", "bool", "Conexão",
+          "Desligue só em servidor interno com certificado próprio."),
+    Field("name", "Nome da conta", "text", "Identificação",
+          "Como a conta aparece na lista. Ex.: Trabalho, Financeiro."),
+    Field("username", "E-mail da caixa", "text", "Identificação", "A conta que autentica no provedor."),
+    Field("from_address", "Remetente (From)", "text", "Identificação",
+          "Deixe vazio para usar o e-mail da caixa."),
+    Field("auth_method", "Autenticação", "choice", "Autenticação",
+          "OAuth2 (recomendado para Microsoft 365 e Google) ou Senha."),
+    Field("client_id", "Client ID", "text", "Autenticação",
+          "ID do aplicativo registrado (Azure AD / Google Cloud Console).", _is_oauth),
+    Field("tenant", "Tenant Microsoft", "text", "Autenticação",
+          "'common', o domínio (contoso.onmicrosoft.com) ou o ID do tenant.",
+          lambda acc: _is_oauth(acc) and acc.get("provider") == "microsoft365"),
+    Field("client_secret", "Client Secret", "secret", "Autenticação",
+          "O Google exige o Client Secret.", lambda acc: _is_oauth(acc) and acc.get("provider") == "google"),
+    Field("refresh_token", "Refresh token", "secret", "Autenticação",
+          "Use F11 Obter token (Microsoft/Google) ou F12 Importar .txt.", _is_oauth),
+    Field("password", "Senha / senha de app", "secret", "Autenticação",
+          "Google: Senha de app (com verificação em 2 etapas). M365: SMTP AUTH habilitado.", lambda acc: not _is_oauth(acc)),
+    Field("timeout", "Timeout (seg)", "int", "Opções", "Tempo máximo para falar com o servidor SMTP."),
+    Field("enabled", "Conta ativa", "bool", "Opções", "Contas pausadas não enviam."),
+    Field("is_default", "Conta padrão", "bool", "Opções", "Usada quando o remetente não casa com nenhuma conta."),
+]
+EDIT_KEYS = [f.key for f in ALL_FIELDS]
+SECTIONS = ["Conexão", "Identificação", "Autenticação", "Opções"]
+
+FIELD_HINT_FALLBACK = "Tab muda de área · ↑↓ próximo campo · F7 Salvar · F8 Validar · F9 Enviar teste"
+
+
+def visible_fields(acc):
+    """Campos visíveis para a conta (OAuth2 esconde senha; senha esconde OAuth2)."""
+    return [f for f in ALL_FIELDS if f.when(acc)]
+
+
+def normalize_account(acc):
+    """Mesmos ajustes do Salvar (tipos, espaços, tenant padrão)."""
+    out = dict(acc)
+    for key in ("port", "timeout"):
+        try:
+            out[key] = int(out.get(key) or (587 if key == "port" else 20))
+        except (TypeError, ValueError):
+            out[key] = 587 if key == "port" else 20
+    for key in ("name", "host", "username", "from_address", "client_id",
+                "client_secret", "tenant", "refresh_token"):
+        out[key] = str(out.get(key) or "").strip()
+    out["password"] = out.get("password") or ""
+    if not out.get("tenant"):
+        out["tenant"] = "common"
+    for key in ("verify_tls", "enabled", "is_default"):
+        out[key] = bool(out.get(key))
+    return out
+
+
+def snapshot(acc):
+    norm = normalize_account(acc)
+    return {k: norm.get(k) for k in EDIT_KEYS}
+
+
+def fmt_when(ts, full=False):
+    try:
+        ts = float(ts or 0)
+    except (TypeError, ValueError):
+        return ""
+    if ts <= 0:
+        return ""
+    return datetime.fromtimestamp(ts).strftime("%d/%m/%Y %H:%M:%S" if full else "%d/%m %H:%M")
+
+
+def account_state(acc_stored, acc_plain):
+    """(chave do símbolo, texto) para a lista de contas."""
+    if account_problems(acc_plain):
+        return "warn", "incompleta"
+    if not acc_stored.get("enabled", True):
+        return "paused", "pausada"
+    return "ok", "ativa"
+
+
+def cycle(order, current, step):
     if current not in order:
         return order[0]
     return order[(order.index(current) + step) % len(order)]
 
 
+def fit(text, width):
+    """Trunca sem juntar espaços (mantém o alinhamento das colunas)."""
+    text = str(text or "").replace("\n", " ")
+    if width <= 1:
+        return ""
+    return text if len(text) <= width else text[: max(0, width - 1)] + "…"
+
+
+def short(text, width):
+    text = " ".join(str(text or "").split())
+    if width <= 1:
+        return ""
+    return text if len(text) <= width else text[: max(0, width - 1)] + "…"
+
+
+def default_smtp_probe(store):
+    host = normalize_listen_host(store.data.get("listen_host", "0.0.0.0"))
+    try:
+        port = int(store.data.get("listen_port", 25) or 25)
+    except (TypeError, ValueError):
+        port = 25
+    target = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
+    try:
+        with socket.create_connection((target, port), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
+def default_spool(store):
+    from relay import Spool
+
+    return Spool(spool_dir_for(store.path))
+
+
 class RelayTUI:
-    def __init__(self, store: ConfigStore):
+    def __init__(self, store: ConfigStore, *, spool_factory=None, smtp_probe=None,
+                 validate_fn=None, ms_start=None, ms_poll=None, google_url=None,
+                 google_exchange=None, import_fn=None, clock=time.time):
         self.store = store
-        self.focus = 1  # 0=lista, 1=campos, 2=botões
+        self.spool_factory = spool_factory or default_spool
+        self.smtp_probe = smtp_probe or default_smtp_probe
+        self.validate_fn = validate_fn or validate_account
+        self.ms_start = ms_start or microsoft_device_start
+        self.ms_poll = ms_poll or microsoft_device_poll
+        self.google_url = google_url or google_auth_url
+        self.google_exchange = google_exchange or google_exchange_code
+        self.import_fn = import_fn or load_oauth2_txt
+        self.clock = clock
+
+        ascii_only = os.environ.get("EMAIL_RELAY_TUI_ASCII") == "1" or "UTF" not in (
+            locale.getpreferredencoding(False) or "").upper()
+        self.sym = {
+            "tl": "+" if ascii_only else "┌", "tr": "+" if ascii_only else "┐",
+            "bl": "+" if ascii_only else "└", "br": "+" if ascii_only else "┘",
+            "h": "-" if ascii_only else "─", "v": "|" if ascii_only else "│",
+            "ok": "OK" if ascii_only else "✔", "err": "X" if ascii_only else "✖",
+            "warn": "!" if ascii_only else "⚠", "dot": "o" if ascii_only else "●",
+            "paused": "o" if ascii_only else "◐", "star": "*" if ascii_only else "★",
+            "arrow": ">" if ascii_only else "▸", "bullet": "*" if ascii_only else "•",
+            "spinner": "|/-\\" if ascii_only else "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏",
+        }
+
+        self.tab = "accounts"
+        self.focus = FOCUS_BODY
+        self.part = "list"  # Contas: list|fields · Fila: groups|table
         self.field_idx = 0
         self.cursor = 0
-        self.selected = 0 if store.accounts else -1
-        self.editing = None
-        self.regions = []  # (y1, y2, x1, x2, action, data)
+        self.regions = []  # (y1, y2, x1, x2, kind, data) para o mouse
         self.log_lines = []
-        self.status = "Selecione uma conta ou pressione F5 para criar uma nova."
-        self.status_kind = "info"  # info|ok|err
+        self.status = "Bem-vindo! F6 cria uma conta; 1 Início mostra a situação do relay."
+        self.status_kind = "info"  # info|ok|err|warn
         self.busy = False
+        self.busy_label = ""
+        self.busy_since = 0.0
         self.thread_result = None
-        self.confirm_delete = False
-        self.confirm_purge = False
-        self.input_prompt = None  # (label, buffer, kind)
-        self._oauth_ctx = {}
-        self._load_selected()
+        self.dialog = None
+        self.prompt = None
+        self.action_idx = 0
+        self.queue_group = 0
+        self.queue_search = ""
+        self.history_search = ""
+        self.accounts_search = ""
+        self.table_idx = 0
+        self.help_scroll = 0
+        self.color = False
+        self.screen = None
+        self._smtp_cache = (0.0, None)
+        self._data_cache = (0.0, None)
+
+        self.sel = 0 if store.accounts else 0  # índice na lista (len(rows) = "+ Nova conta")
+        self.editing = None
+        self.editing_id = None
+        self._snap = {}
+        self._load_selection(self.sel)
 
     # ------------------------------------------------------------------
-    # estado
+    # estado geral
     # ------------------------------------------------------------------
     def _log(self, line):
-        self.log_lines.append(str(line))
+        self.log_lines.append(f"{datetime.now().strftime('%H:%M:%S')}  {line}")
         self.log_lines = self.log_lines[-200:]
 
     def _set_status(self, text, kind="info"):
-        self.status = text
+        self.status = str(text)
         self.status_kind = kind
         self._log(text)
 
-    def _load_selected(self):
-        if 0 <= self.selected < len(self.store.accounts):
-            stored = self.store.accounts[self.selected]
+    def _safe_call(self, fn, default=None):
+        try:
+            return fn()
+        except Exception:  # permissão, arquivo sumiu, JSON quebrado ...
+            return default
+
+    def reload_store_if_needed(self):
+        """Recarrega o config se mudou fora da tela (e nada está sendo editado)."""
+        if self.dirty():
+            return
+        before = [a.get("id") for a in self.store.accounts]
+        self._safe_call(self.store.reload_if_changed)
+        after = [a.get("id") for a in self.store.accounts]
+        if before != after:
+            self.sel = min(self.sel, len(self.store.accounts))
+            self._load_selection(self.sel, quiet=True)
+            self._set_status("O config.json mudou fora desta tela; contas recarregadas.", "warn")
+
+    # ------------------------------------------------------------------
+    # contas
+    # ------------------------------------------------------------------
+    def account_rows(self):
+        """[(kind, idx, label, sym_key, sym_text)] filtrado pela busca."""
+        rows = []
+        term = self.accounts_search.lower()
+        for idx, stored in enumerate(self.store.accounts):
+            plain = self.store.decrypted(stored)
+            label = stored.get("name") or stored.get("username") or "(sem nome)"
+            sym, state = account_state(stored, plain)
+            hay = " ".join([label, stored.get("username") or "", stored.get("provider") or "", state]).lower()
+            if term and term not in hay:
+                continue
+            rows.append(("account", idx, label, sym, state))
+        return rows
+
+    def _load_selection(self, sel, quiet=False):
+        n = len(self.store.accounts)
+        self.sel = max(0, min(sel, n))
+        if self.sel < n:
+            stored = self.store.accounts[self.sel]
             self.editing = self.store.decrypted(stored)
-        elif self.editing is None:
+            self.editing_id = stored.get("id")
+        else:
             self.editing = new_account()
-            if not self.store.accounts:
-                self.editing["is_default"] = True
+            self.editing["provider"] = "microsoft365"
+            self.editing["auth_method"] = "oauth2"
+            self._apply_provider_preset("custom")
+            self.editing["is_default"] = not n
+            self.editing_id = None
+            if not quiet and n:
+                self._set_status("Nova conta: preencha os campos e use F7 Salvar.")
+        self._snap = snapshot(self.editing)
         self.field_idx = 0
         self.cursor = 0
-        self.confirm_delete = False
+
+    def dirty(self):
+        return self.editing is not None and snapshot(self.editing) != self._snap
 
     def _apply_provider_preset(self, old_provider):
         new_provider = self.editing.get("provider")
@@ -138,186 +357,245 @@ class RelayTUI:
             self.editing["port"] = preset["port"]
             self.editing["security"] = preset["security"]
 
-    # ------------------------------------------------------------------
-    # ações dos botões
-    # ------------------------------------------------------------------
-    def _normalize_editing(self):
-        acc = dict(self.editing)
-        for key in ("port", "timeout"):
-            try:
-                acc[key] = int(acc.get(key) or (587 if key == "port" else 20))
-            except (TypeError, ValueError):
-                acc[key] = 587 if key == "port" else 20
-        for key in ("name", "host", "username", "from_address", "client_id",
-                    "client_secret", "tenant", "refresh_token"):
-            acc[key] = (acc.get(key) or "").strip()
-        acc["password"] = acc.get("password") or ""
-        if not acc.get("tenant"):
-            acc["tenant"] = "common"
-        return acc
+    def _reload_editing(self):
+        self.editing = None
+        self._load_selection(self.sel, quiet=True)
+
+    def _guard(self, fn, what="esta conta"):
+        """Executa fn; se houver alteração não salva, pergunta antes."""
+        if not self.dirty():
+            fn()
+            return
+
+        def decide(result):
+            if result == "save":
+                self._do_save()
+                if not self.dirty():
+                    fn()
+            elif result == "discard":
+                self._reload_editing()
+                fn()
+
+        self._open_dialog(
+            "Alterações não salvas",
+            [f"Há mudanças em {what} que ainda não foram salvas."],
+            [("Salvar", "save", "ok"), ("Descartar", "discard", "danger"), ("Cancelar", "cancel", "plain")],
+            decide,
+        )
+
+    def _select_row(self, sel):
+        def go():
+            self.sel = sel
+            self._load_selection(sel)
+
+        self._guard(go)
+
+    def _request_new(self):
+        self.tab = "accounts"
+        self._select_row(len(self.store.accounts))
+        self.focus = FOCUS_BODY
+        self.part = "fields"
+        self._set_status("Nova conta: preencha os campos e use F7 Salvar.")
 
     def _do_save(self):
-        acc = self._normalize_editing()
-        self.editing = acc
+        acc = normalize_account(copy.deepcopy(self.editing))
         try:
             self.store.persist_account(acc)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self._set_status(f"ERRO ao salvar: {exc}", "err")
             return
-        # ressincroniza a seleção com a lista recarregada do store
-        for idx, stored in enumerate(self.store.accounts):
-            if stored.get("id") == acc.get("id"):
-                self.selected = idx
-                break
-        self._load_selected()
-        self._set_status("Conta salva com os segredos criptografados.", "ok")
+        ids = [a.get("id") for a in self.store.accounts]
+        self.sel = ids.index(acc.get("id")) if acc.get("id") in ids else max(0, len(ids) - 1)
+        self.editing = None
+        self._load_selection(self.sel, quiet=True)
+        problems = account_problems(acc)
+        if problems:
+            self._set_status("Conta salva, mas falta preencher: " + " ".join(problems), "warn")
+        else:
+            self._set_status("Conta salva com os segredos criptografados.", "ok")
 
-    def _do_new(self):
-        self.editing = new_account()
-        self.editing["provider"] = "microsoft365"
-        self._apply_provider_preset("custom")
-        if not self.store.accounts:
-            self.editing["is_default"] = True
-        self.selected = -1
-        self.field_idx = 0
-        self.cursor = 0
-        self.focus = 1
-        self.confirm_delete = False
-        self._set_status("Nova conta: preencha os campos e pressione Salvar (F2).")
-
-    def _do_delete(self):
-        acc_id = (self.editing or {}).get("id")
+    def _request_delete(self):
+        acc_id = self.editing_id
         if not acc_id or self.store.get(acc_id) is None:
             self._set_status("Esta conta ainda não foi salva; nada a excluir.", "err")
             return
-        if not self.confirm_delete:
-            self.confirm_delete = True
-            self._set_status("Excluir esta conta? Pressione F6 de novo (ou clique em Excluir) para confirmar; Esc cancela.", "err")
-            return
-        self.confirm_delete = False
-        self.store.delete_account(acc_id)
-        self.selected = 0 if self.store.accounts else -1
-        self.editing = None
-        self._load_selected()
-        self._set_status("Conta excluída.", "ok")
+        label = self.editing.get("name") or self.editing.get("username") or "esta conta"
 
-    def _start_thread(self, target, kind):
+        def really(result):
+            if result != "yes":
+                return
+            self.store.delete_account(acc_id)
+            self.editing = None
+            self._load_selection(max(0, self.sel - 1), quiet=True)
+            self._set_status(f"Conta excluída: {label}.", "ok")
+
+        self._open_dialog("Excluir conta",
+                          [f"Excluir \"{label}\"?", "Mensagens já na fila continuam sendo entregues."],
+                          [("Excluir", "yes", "danger"), ("Cancelar", "cancel", "plain")], really)
+
+    def _start_thread(self, target, kind, label):
         if self.busy:
             self._set_status("Aguarde a operação em andamento terminar.", "err")
-            return
+            return False
         self.busy = True
+        self.busy_label = label
+        self.busy_since = self.clock()
         self.thread_result = None
 
         def runner():
             try:
                 target()
-            except Exception as exc:  # surpresas não devem derrubar a tela
+            except Exception as exc:  # noqa: BLE001 - surpresa não derruba a tela
                 self.thread_result = {"kind": kind, "ok": False,
-                                      "lines": [f"ERRO inesperado: {type(exc).__name__}: {exc}"]}
+                                      "lines": [f"ERRO: {type(exc).__name__}: {exc}"]}
             finally:
                 self.busy = False
 
         threading.Thread(target=runner, daemon=True).start()
+        return True
 
     def _do_validate(self, send_test):
-        acc = self._normalize_editing()
-        if not (acc.get("host") or "").strip():
-            self._set_status("Preencha o servidor SMTP antes de validar.", "err")
+        acc = normalize_account(copy.deepcopy(self.editing))
+        if not acc.get("host"):
+            self._set_status("Preencha o Servidor SMTP antes de validar.", "err")
+            self._jump_field("host")
             return
         recipient = None
         if send_test:
             recipient = account_from(acc)
             if "@" not in recipient:
-                self._set_status("Para 'Enviar teste', defina Usuário ou Remetente com um e-mail válido.", "err")
+                self._set_status("Para 'Enviar teste', defina o E-mail da caixa ou o Remetente.", "err")
+                self._jump_field("username")
                 return
-        self._set_status("Validando ... (conectando no provedor)")
         acc_id = acc.get("id")
+        label = "Enviando teste…" if send_test else "Validando (conectando no provedor)…"
 
         def work():
-            ok, lines = validate_account(
-                acc,
-                test_recipient=recipient,
-                on_token_refreshed=lambda tok: self.store.update_refresh_token(acc_id, tok),
+            ok, lines = self.validate_fn(
+                acc, test_recipient=recipient,
+                on_token_refreshed=lambda tok: self.store.update_refresh_token(acc_id, tok) if acc_id else None,
             )
-            self.thread_result = {"kind": "validate", "ok": ok, "lines": lines}
+            self.thread_result = {"kind": "validate", "ok": ok, "lines": lines, "test": send_test}
 
-        self._start_thread(work, "validate")
+        self._start_thread(work, "validate", label)
 
     def _do_oauth(self):
-        acc = self._normalize_editing()
+        acc = normalize_account(copy.deepcopy(self.editing))
         provider = acc.get("provider")
-        if (acc.get("auth_method") or "password") != "oauth2":
-            self._set_status("Defina Autenticação = oauth2 antes de obter o token.", "err")
+        if not _is_oauth(acc):
+            self._set_status("Defina Autenticação = OAuth2 antes de obter o token.", "err")
+            self._jump_field("auth_method")
             return
+        if acc.get("id"):
+            self._set_status("Salve a conta (F7) antes de obter o token, para o token ficar guardado.", "warn")
+        client_id = acc.get("client_id")
+        if not client_id:
+            self._set_status("Preencha o Client ID antes de obter o token.", "err")
+            self._jump_field("client_id")
+            return
+        tenant = acc.get("tenant") or "common"
         if provider == "microsoft365":
-            client_id = acc.get("client_id") or ""
-            if not client_id:
-                self._set_status("Preencha o Client ID (registrado no Azure AD) antes de obter o token.", "err")
-                return
-            self._set_status("Solicitando código de ativação ao Microsoft 365 ...")
             try:
-                info = microsoft_device_start(client_id, tenant=acc.get("tenant") or "common")
-            except Exception as exc:
+                info = self.ms_start(client_id, tenant=tenant)
+            except Exception as exc:  # noqa: BLE001
                 self._set_status(f"ERRO ao iniciar o fluxo Microsoft: {exc}", "err")
                 return
             url = info.get("verification_uri") or "https://microsoft.com/devicelogin"
             code = info.get("user_code") or "?"
-            self._log(f"Abra {url} no navegador e informe o código: {code}")
-            self._set_status(f"Código {code} — autorize em {url} (aguardando ...)", "info")
             device_code = info.get("device_code")
             interval = int(info.get("interval") or 5)
             expires = int(info.get("expires_in") or 900)
 
             def work():
                 def on_wait(seconds):
-                    self._log(f"Aguardando autorização ... (nova tentativa em {seconds}s)")
+                    self._log(f"Aguardando autorização no navegador… (nova tentativa em {seconds}s)")
 
-                resp = microsoft_device_poll(
-                    client_id, device_code,
-                    tenant=acc.get("tenant") or "common",
-                    interval=interval, timeout_s=min(expires, 900), on_wait=on_wait,
-                )
+                resp = self.ms_poll(client_id, device_code, tenant=tenant, interval=interval,
+                                    timeout_s=min(expires, 900), on_wait=on_wait)
                 self.thread_result = {"kind": "oauth", "ok": True,
                                       "lines": ["Autorização Microsoft concluída."],
                                       "refresh_token": resp.get("refresh_token", "")}
-            self._start_thread(work, "oauth")
-        elif provider == "google":
-            client_id = acc.get("client_id") or ""
-            if not client_id:
-                self._set_status("Preencha o Client ID (Google Cloud Console) antes de obter o token.", "err")
-                return
-            url = google_auth_url(client_id, GOOGLE_REDIRECT)
-            self._log("1) Abra a URL abaixo no navegador e autorize o acesso:")
-            self._log(url)
-            self._log("2) Após autorizar, o navegador tentará abrir localhost:53682 (página vazia é normal).")
-            self._log("3) Copie o parâmetro 'code' da URL da barra de endereços e cole abaixo.")
-            self.input_prompt = ("Código de autorização do Google: ", "", "google_code")
-            self._set_status("Cole o código de autorização do Google e pressione Enter.")
-        else:
-            self._set_status("Obtenção automática de token disponível para Microsoft 365 e Google. "
-                             "Para provedor personalizado, cole o refresh token manualmente.", "err")
 
-    def _finish_google_code(self, code):
-        acc = self._normalize_editing()
+            if self._start_thread(work, "oauth", f"Aguardando autorização na web… código {code}"):
+                self._open_dialog(
+                    "Microsoft 365 — autorizar",
+                    ["1. Abra no navegador:", f"   {url}",
+                     "2. Digite o código:", f"   {code}",
+                     "", "A tela conclui sozinha quando você autorizar."],
+                    [("Continuar esperando", "ok", "ok")],
+                    lambda _r: None, allow_escape=False,
+                )
+        elif provider == "google":
+            url = self.google_url(client_id, GOOGLE_REDIRECT)
+
+            def got(text):
+                from urllib.parse import parse_qs, urlparse
+
+                code = parse_qs(urlparse(text).query).get("code", [text])[0]
+                self._finish_google_code(acc, code)
+
+            self._open_prompt("Cole a URL completa de redirecionamento (ou só o código)",
+                              "", got, pre_lines=["Google — autorizar",
+                                                  "1. Abra no navegador:", url,
+                                                  "2. Autorize; o navegador abre localhost (página vazia é normal).",
+                                                  "3. Copie o endereço inteiro da barra e cole aqui (Enter)."])
+        else:
+            self._set_status("Obtenção automática de token vale para Microsoft 365 e Google. "
+                             "Para provedor personalizado, cole o Refresh token no campo.", "err")
+
+    def _finish_google_code(self, acc, code):
         client_id = acc.get("client_id") or ""
         client_secret = acc.get("client_secret") or ""
         if not client_secret:
             self._set_status("O Google exige o Client Secret para trocar o código por token.", "err")
+            self._jump_field("client_secret")
             return
-        self._set_status("Trocando o código por refresh token ...")
 
         def work():
-            resp = google_exchange_code(client_id, client_secret, code, GOOGLE_REDIRECT)
+            resp = self.google_exchange(client_id, client_secret, code, GOOGLE_REDIRECT)
             token = resp.get("refresh_token") or ""
             if not token:
                 self.thread_result = {"kind": "oauth", "ok": False,
-                                      "lines": ["O Google não devolveu refresh_token. "
-                                                "Revogue o acesso em myaccount.google.com/permissions e tente de novo."]}
+                                      "lines": ["O Google não devolveu refresh_token. Revogue o acesso em "
+                                                "myaccount.google.com/permissions e tente de novo."]}
                 return
             self.thread_result = {"kind": "oauth", "ok": True,
-                                  "lines": ["Autorização Google concluída."],
-                                  "refresh_token": token}
-        self._start_thread(work, "oauth")
+                                  "lines": ["Autorização Google concluída."], "refresh_token": token}
+
+        self._start_thread(work, "oauth", "Trocando o código pelo refresh token…")
+
+    def _do_import_prompt(self):
+        self._open_prompt("Caminho do arquivo .txt OAuth2",
+                          "", self._finish_import_path,
+                          pre_lines=["Importar conta OAuth2 de um arquivo .txt",
+                                     "Modelo: python3 main.py oauth2-template"])
+
+    def _finish_import_path(self, path_text):
+        try:
+            acc = self.import_fn(path_text)
+        except (ValueError, FileNotFoundError, OSError) as exc:
+            self._set_status(f"ERRO ao ler o .txt: {exc}", "err")
+            return
+        for idx, stored in enumerate(self.store.accounts):
+            if (stored.get("provider") == acc.get("provider")
+                    and (stored.get("username") or "").strip().lower() == (acc.get("username") or "").strip().lower()):
+                acc["id"] = stored.get("id")
+                if not (acc.get("name") or "").strip():
+                    acc["name"] = stored.get("name") or ""
+                self.sel = idx
+                break
+        else:
+            self.sel = len(self.store.accounts)
+        try:
+            self.store.persist_account(acc)
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(f"ERRO ao salvar a conta importada: {exc}", "err")
+            return
+        self.editing = None
+        self._load_selection(self.sel, quiet=True)
+        self._set_status(f"Conta importada: {acc.get('name') or acc.get('username')} "
+                         f"[{PROVIDER_SHORT.get(acc.get('provider'), acc.get('provider'))}]. "
+                         "Apague o .txt depois de validar.", "ok")
 
     def _poll_thread_result(self):
         result = self.thread_result
@@ -326,440 +604,1308 @@ class RelayTUI:
         self.thread_result = None
         for line in result.get("lines", []):
             self._log(line)
+        if self.dialog and self.dialog.get("title", "").startswith("Microsoft 365"):
+            self.dialog = None
         if result.get("refresh_token"):
             self.editing["refresh_token"] = result["refresh_token"]
-            self._set_status("Refresh token obtido e preenchido no campo. Pressione Salvar (F2).", "ok")
-        elif result["kind"] == "validate":
+            self._set_status("Refresh token obtido e preenchido. Use F7 Salvar para gravar.", "ok")
+        elif result.get("kind") == "validate":
             if result.get("ok"):
-                self._set_status("Validação concluída: configuração OK.", "ok")
+                self._set_status("Validação OK: conexão e login funcionaram." if not result.get("test")
+                                 else "Teste enviado! Confira a caixa de destino.", "ok")
             else:
-                self._set_status("Validação falhou — veja o log abaixo.", "err")
+                self._set_status("Validação falhou. Veja o motivo na aba Fila/Atividade ou na lista acima.", "err")
         elif not result.get("ok"):
-            self._set_status("Operação falhou — veja o log abaixo.", "err")
+            self._set_status("Operação falhou.", "err")
 
+    # ------------------------------------------------------------------
+    # fila / histórico
+    # ------------------------------------------------------------------
     def _spool(self):
-        from config import spool_dir_for
-        from relay import Spool
+        return self._safe_call(lambda: self.spool_factory(self.store))
 
-        return Spool(spool_dir_for(self.store.path))
+    def queue_data(self):
+        """(grupo_sub, [(meta)]) filtrados pela busca; cache curto para o desenho."""
+        ts, cached = self._data_cache
+        now = self.clock()
+        if cached and now - ts < 1.0:
+            return cached
+        sub = QUEUE_GROUPS[self.queue_group][0]
+        sp = self._spool()
+        items = self._safe_call(lambda: sp.items(sub), []) if sp is not None else []
+        if self.queue_group == 1:  # Aguardando: mais novos primeiro
+            items = items[::-1]
+        term = self.queue_search.lower()
+        if term:
+            items = [m for m in items
+                     if term in f"{' '.join(m.get('rcpts', []))} {m.get('subject', '')} {m.get('last_error', '')}".lower()]
+        counts = {}
+        for sub_key, _label in QUEUE_GROUPS:
+            counts[sub_key] = len(self._safe_call(lambda s=sub_key: sp.items(s), []) or []) if sp is not None else 0
+        self._data_cache = (now, (sub, items, counts))
+        return self._data_cache[1]
+
+    def history_items(self):
+        sp = self._spool()
+        items = self._safe_call(lambda: sp.history(), []) if sp is not None else []
+        term = self.history_search.lower()
+        if term:
+            items = [h for h in items if term in f"{' '.join(h.get('to', []))} {h.get('subject', '')} {h.get('account', '')}".lower()]
+        return items
+
+    def _selected_message(self):
+        _sub, items, _counts = self.queue_data()
+        if items:
+            self.table_idx = max(0, min(self.table_idx, len(items) - 1))
+            return items[self.table_idx]
+        return None
 
     def _do_flush(self):
-        try:
-            n = self._spool().flush_due()
-        except Exception as exc:
-            self._set_status(f"ERRO no flush da fila: {exc}", "err")
+        sp = self._spool()
+        if sp is None:
+            self._set_status("Sem acesso à fila (permissão do spool).", "err")
             return
-        self._set_status(f"Flush: {n} mensagem(ns) devidas agora. O worker entrega em instantes.", "ok")
+        n = self._safe_call(sp.flush_due)
+        self._invalidate()
+        self._set_status(f"{n or 0} mensagem(ns) liberada(s). O worker entrega em instantes.", "ok")
 
-    def _do_purge(self):
-        if not self.confirm_purge:
-            self.confirm_purge = True
-            self._set_status("Limpar a fila? Isto apaga pendentes (new/) e mortas (dead/). Pressione F10 de novo (ou clique em Limpar fila) para confirmar; Esc cancela.", "err")
+    def _do_retry(self):
+        meta = self._selected_message()
+        sp = self._spool()
+        if not meta or sp is None:
+            self._set_status("Selecione uma mensagem com falha ou aguardando.", "err")
             return
-        self.confirm_purge = False
-        try:
-            removed = self._spool().purge(("new", "dead"))
-        except Exception as exc:
-            self._set_status(f"ERRO ao limpar a fila: {exc}", "err")
-            return
-        self._set_status(f"Fila limpa: {removed} mensagem(ns) removida(s).", "ok")
+        ok = self._safe_call(lambda: sp.retry_now(meta["id"]))
+        self._invalidate()
+        if ok:
+            self._set_status("Mensagem reenfileirada: o envio tenta de novo agora.", "ok")
+        else:
+            self._set_status("A mensagem já saiu desta pasta.", "warn")
 
-    def _press_button(self, label):
-        if label == "Salvar":
-            self._do_save()
-        elif label == "Validar":
-            self._do_validate(send_test=False)
-        elif label == "Enviar teste":
-            self._do_validate(send_test=True)
-        elif label == "Nova":
-            self._do_new()
-        elif label == "Excluir":
-            self._do_delete()
-        elif label == "Obter token":
-            self._do_oauth()
-        elif label == "Importar txt":
-            self._do_import_prompt()
-        elif label == "Flush fila":
-            self._do_flush()
-        elif label == "Limpar fila":
-            self._do_purge()
-        elif label == "Voltar":
-            return False  # encerra a tela
-        return True
+    def _request_delete_msg(self):
+        meta = self._selected_message()
+        sp = self._spool()
+        if not meta or sp is None:
+            self._set_status("Selecione uma mensagem para apagar.", "err")
+            return
+        sub = QUEUE_GROUPS[self.queue_group][0]
+        to = ", ".join(meta.get("rcpts", []))
+
+        def really(result):
+            if result != "yes":
+                return
+            self._safe_call(lambda: sp.discard(meta["id"], sub))
+            self._invalidate()
+            self._set_status(f"Mensagem para {to} apagada (não será entregue).", "ok")
+
+        self._open_dialog("Apagar mensagem", [f"Para: {to}", f"Assunto: {meta.get('subject') or '(sem assunto)'}",
+                                              "Ela não será entregue."],
+                          [("Apagar", "yes", "danger"), ("Cancelar", "cancel", "plain")], really)
+
+    def _request_purge(self):
+        def decide(result):
+            sp = self._spool()
+            if sp is None or result not in ("dead", "all"):
+                return
+            which = ("dead",) if result == "dead" else ("new", "dead")
+            removed = self._safe_call(lambda: sp.purge(which)) or 0
+            self._invalidate()
+            self._set_status(f"Fila limpa: {removed} mensagem(ns) apagada(s).", "ok")
+
+        self._open_dialog("Limpar fila", ["Escolha o que apagar. As mensagens não serão entregues."],
+                          [("Só as com falha", "dead", "danger"),
+                           ("Falhas e pendentes", "all", "danger"),
+                           ("Cancelar", "cancel", "plain")], decide)
+
+    def _invalidate(self):
+        self._data_cache = (0.0, None)
+        self._smtp_cache = (0.0, None)
+
+    # ------------------------------------------------------------------
+    # dados do painel
+    # ------------------------------------------------------------------
+    def smtp_status(self):
+        ts, val = self._smtp_cache
+        now = self.clock()
+        if val is None or now - ts > 3.0:
+            val = bool(self._safe_call(lambda: self.smtp_probe(self.store), False))
+            self._smtp_cache = (now, val)
+        return val
+
+    def dashboard(self):
+        _sub, _items, counts = self.queue_data()
+        history = self._safe_call(lambda: self._spool().history(), []) or []
+        accounts = self.store.accounts
+        active = [a for a in accounts if a.get("enabled", True) and not account_problems(self.store.decrypted(a))]
+        now = self.clock()
+        day = [h for h in history if now - float(h.get("when", 0) or 0) < 86400]
+        return {
+            "waiting": counts.get("new", 0), "cur": counts.get("cur", 0), "dead": counts.get("dead", 0),
+            "sent24": len(day), "ready": len(active), "total": len(accounts),
+            "smtp": self.smtp_status(), "last": history[0] if history else None,
+            "error": next((m.get("last_error") for m in self.queue_data()[1] if m.get("last_error")), ""),
+        }
+
+    # ------------------------------------------------------------------
+    # ações por aba
+    # ------------------------------------------------------------------
+    def actions(self):
+        """[(tecla, rótulo, fn, habilitada, perigo)] da aba atual."""
+        busy = self.busy
+        if self.tab == "accounts":
+            return [
+                ("F7", "Salvar", self._do_save, not busy, False),
+                ("F8", "Validar", lambda: self._do_validate(False), not busy, False),
+                ("F9", "Enviar teste", lambda: self._do_validate(True), not busy, False),
+                ("F6", "Nova conta", self._request_new, not busy, False),
+                ("F11", "Obter token", self._do_oauth, not busy, False),
+                ("F12", "Importar .txt", self._do_import_prompt, not busy, False),
+                ("F10", "Excluir", self._request_delete, not busy, True),
+            ]
+        if self.tab == "queue":
+            return [
+                ("F6", "Enviar pendentes agora", self._do_flush, True, False),
+                ("F7", "Tentar de novo", self._do_retry, True, False),
+                ("F8", "Apagar mensagem", self._request_delete_msg, True, True),
+                ("F9", "Limpar fila", self._request_purge, True, True),
+            ]
+        if self.tab == "home":
+            return [
+                ("F6", "Nova conta", self._request_new, True, False),
+                ("F9", "Enviar pendentes agora", self._do_flush, True, False),
+                ("2", "Ir para Contas", lambda: self.switch_tab("accounts"), True, False),
+            ]
+        return [("F7", "Atualizar", self._invalidate, True, False)]
+
+    ACTION_KEYS = {
+        curses.KEY_F6: "F6", curses.KEY_F7: "F7", curses.KEY_F8: "F8",
+        curses.KEY_F9: "F9", curses.KEY_F10: "F10", curses.KEY_F11: "F11", curses.KEY_F12: "F12",
+    }
+
+    def _run_action(self, idx):
+        acts = self.actions()
+        if not acts:
+            return
+        idx = max(0, min(idx, len(acts) - 1))
+        _k, _label, fn, enabled, _danger = acts[idx]
+        if not enabled:
+            self._set_status("Aguarde a operação em andamento terminar.", "warn")
+            return
+        fn()
+
+    def _run_action_key(self, key_name):
+        for idx, (k, _l, _fn, _e, _d) in enumerate(self.actions()):
+            if k == key_name:
+                self.action_idx = idx
+                self._run_action(idx)
+                return True
+        return False
+
+    def switch_tab(self, tab):
+        if tab == self.tab:
+            return
+        old = self.tab
+        self.tab = tab
+        self.action_idx = 0
+        self.table_idx = 0
+        if self.focus == FOCUS_ACTIONS:
+            self.focus = FOCUS_BODY
+        if tab == "accounts":
+            self.part = "list"
+        elif tab == "queue":
+            self.part = "groups"
+        else:
+            self.part = "table"
+        self._invalidate()
+        if old == "accounts" and tab != "accounts" and self.dirty():
+            pass  # o aviso aparece ao voltar; nada é perdido
+
+    def switch_tab_guarded(self, tab):
+        if tab == self.tab:
+            return
+        self._guard(lambda: self.switch_tab(tab))
+
+    # ------------------------------------------------------------------
+    # diálogos e entrada
+    # ------------------------------------------------------------------
+    def _open_dialog(self, title, lines, buttons, on_result, allow_escape=True):
+        self.dialog = {"title": title, "lines": list(lines), "buttons": buttons,
+                       "idx": 0, "on_result": on_result, "allow_escape": allow_escape}
+
+    def _open_prompt(self, label, buffer, on_submit, secret=False, pre_lines=None):
+        self.prompt = {"label": label, "buf": buffer, "on_submit": on_submit,
+                       "secret": secret, "pre": list(pre_lines or [])}
+
+    def _handle_dialog(self, key):
+        d = self.dialog
+        btns = d["buttons"]
+        if key in (curses.KEY_LEFT, curses.KEY_UP, 9, curses.KEY_BTAB):
+            d["idx"] = (d["idx"] - 1) % len(btns)
+            return
+        if key in (curses.KEY_RIGHT, curses.KEY_DOWN):
+            d["idx"] = (d["idx"] + 1) % len(btns)
+            return
+        result = None
+        if key in (10, 13, curses.KEY_ENTER, ord(" ")):
+            result = btns[d["idx"]][1]
+        elif key in (ord("s"), ord("S")) and any(b[1] == "save" for b in btns):
+            result = "save"
+        elif key in (ord("y"), ord("Y")) and any(b[1] == "yes" for b in btns):
+            result = "yes"
+        elif key == 27 or key in (ord("n"), ord("N")):
+            if key == 27 and not d["allow_escape"]:
+                return
+            result = "cancel"
+        elif key == curses.KEY_MOUSE:
+            self._handle_mouse()
+            return
+        if result is None:
+            return
+        callback = d["on_result"]
+        self.dialog = None
+        callback(result)
+
+    def _handle_prompt(self, key):
+        p = self.prompt
+        if key in (10, 13, curses.KEY_ENTER):
+            self.prompt = None
+            text = p["buf"].strip()
+            if text:
+                p["on_submit"](text)
+            return
+        if key == 27:
+            self.prompt = None
+            self._set_status("Entrada cancelada.")
+            return
+        if key in (curses.KEY_BACKSPACE, 127, 8):
+            p["buf"] = p["buf"][:-1]
+        elif 32 <= key < 0x110000:
+            p["buf"] += chr(key)
+        return
+
+    def _jump_field(self, key):
+        fields = visible_fields(self.editing)
+        for idx, f in enumerate(fields):
+            if f.key == key:
+                self.field_idx = idx
+                self.cursor = 0
+                self.part = "fields"
+                self.focus = FOCUS_BODY
+                return True
+        return False
+
+    # --- edição de campo
+    def _field(self):
+        fields = visible_fields(self.editing)
+        if not fields:
+            return None
+        self.field_idx = min(self.field_idx, len(fields) - 1)
+        return fields[self.field_idx]
+
+    def _move_field(self, delta):
+        fields = visible_fields(self.editing)
+        self.field_idx = (self.field_idx + delta) % len(fields)
+        f = fields[self.field_idx]
+        self.cursor = len(str(self.editing.get(f.key) or "")) if f.kind in ("text", "int", "secret") else 0
+
+    def _adjust_choice(self, step):
+        f = self._field()
+        if f is None:
+            return
+        if f.kind == "choice":
+            order = {"provider": PROVIDER_ORDER, "security": SECURITY_ORDER, "auth_method": AUTH_ORDER}[f.key]
+            old = self.editing.get(f.key)
+            self.editing[f.key] = cycle(order, old, step)
+            if f.key == "provider":
+                self._apply_provider_preset(old)
+                self._set_status(f"Provedor: {PROVIDER_SHORT.get(self.editing[f.key], f.key)} — "
+                                 "servidor, porta e segurança ajustados (se não foram editados).")
+            elif f.key == "auth_method":
+                self.field_idx = min(self.field_idx, len(visible_fields(self.editing)) - 1)
+        elif f.kind == "bool":
+            self.editing[f.key] = not bool(self.editing.get(f.key))
+
+    def _type_char(self, ch):
+        f = self._field()
+        if f is None or f.kind not in ("text", "int", "secret"):
+            return
+        if f.kind == "int" and not ch.isdigit():
+            return
+        text = str(self.editing.get(f.key) or "")
+        text = text[: self.cursor] + ch + text[self.cursor:]
+        self.editing[f.key] = int(text) if f.kind == "int" and text.isdigit() else text
+        self.cursor += 1
+
+    def _backspace(self):
+        f = self._field()
+        if f is None or f.kind not in ("text", "int", "secret") or self.cursor <= 0:
+            return
+        text = str(self.editing.get(f.key) or "")
+        text = text[: self.cursor - 1] + text[self.cursor:]
+        self.cursor -= 1
+        self.editing[f.key] = int(text) if f.kind == "int" and text.isdigit() else text
+
+    def _delete_char(self):
+        f = self._field()
+        if f is None or f.kind not in ("text", "int", "secret"):
+            return
+        text = str(self.editing.get(f.key) or "")
+        if self.cursor >= len(text):
+            return
+        text = text[: self.cursor] + text[self.cursor + 1:]
+        self.editing[f.key] = int(text) if f.kind == "int" and text.isdigit() else text
 
     # ------------------------------------------------------------------
     # desenho
     # ------------------------------------------------------------------
-    @staticmethod
-    def _safe(stdscr, y, x, text, attr=0):
-        h, w = stdscr.getmaxyx()
-        if y < 0 or y >= h or x >= w:
+    def attr(self, name):
+        """Atributos por papel: header, accent, border, ok, err, warn, muted, focus, button."""
+        bold = curses.A_BOLD
+        if not self.color:
+            return {"header": curses.A_REVERSE | bold, "accent": bold, "border": 0, "ok": 0,
+                    "err": bold, "warn": bold, "muted": curses.A_DIM if hasattr(curses, "A_DIM") else 0,
+                    "focus": curses.A_REVERSE, "tab_on": curses.A_REVERSE | bold,
+                    "button": 0, "button_focus": curses.A_REVERSE, "danger": bold}[name]
+        pair = {"header": 8, "accent": 1, "border": 2, "ok": 4, "err": 5, "warn": 6,
+                "muted": 7, "focus": 3, "tab_on": 1, "button": 0, "button_focus": 3, "danger": 5}[name]
+        extra = bold if name in ("header", "accent", "err", "danger", "tab_on") else 0
+        if name == "tab_on":
+            extra |= curses.A_UNDERLINE
+        return curses.color_pair(pair) | extra
+
+    def _put(self, y, x, text, attr=0, maxw=None):
+        if self.screen is None:
             return
+        h, w = self.screen.getmaxyx()
+        if y < 0 or y >= h or x < 0 or x >= w:
+            return
+        limit = (w - x - 1) if maxw is None else min(maxw, w - x - 1)
+        if limit <= 0:
+            return
+        text = str(text).replace("\t", " ")
         try:
-            stdscr.addnstr(y, x, text, max(0, w - x - 1), attr)
+            self.screen.addnstr(y, x, text, limit, attr)
         except curses.error:
             pass
 
-    def _field_value(self, key, kind):
-        val = self.editing.get(key)
-        if kind == "bool":
-            return "sim" if val else "não"
-        if kind == "secret":
-            text = val or ""
-            return "•" * min(len(text), 40) + (f" ({len(text)} chars)" if len(text) > 40 else "")
+    def _fill(self, y, x, width, attr=0):
+        self._put(y, x, " " * max(0, width), attr)
+
+    def _box(self, y, x, h, w, title="", attr=None):
+        """Moldura simples; title é desenhado no topo."""
+        if h < 2 or w < 4:
+            return
+        s = self.sym
+        attr = self.attr("border") if attr is None else attr
+        self._put(y, x, s["tl"] + s["h"] * (w - 2) + s["tr"], attr)
+        for row in range(y + 1, y + h - 1):
+            self._put(row, x, s["v"], attr)
+            self._put(row, x + w - 1, s["v"], attr)
+        self._put(y + h - 1, x, s["bl"] + s["h"] * (w - 2) + s["br"], attr)
+        if title:
+            self._put(y, x + 2, f" {title} ", self.attr("accent"))
+
+    def _button(self, y, x, label, focused, enabled=True, danger=False, kind="button"):
+        text = f" {label} "
+        if not enabled:
+            attr = self.attr("muted")
+        elif focused:
+            attr = self.attr("button_focus")
+        elif danger:
+            attr = self.attr("danger")
+        else:
+            attr = self.attr("button")
+        self._put(y, x, text, attr)
+        self.regions.append((y, y, x, x + len(text) - 1, kind, label))
+        return x + len(text)
+
+    def draw(self, screen):
+        self.screen = screen
+        self.regions = []
+        h, w = screen.getmaxyx()
+        try:
+            # erase() marca linhas em branco; o ncurses envia só a diferença
+            # (clear() mandaria um "limpar tela" a cada quadro: pisca e pesa).
+            screen.erase()
+        except (curses.error, AttributeError):
+            pass
+        if h < MIN_H or w < MIN_W:
+            self._put(max(0, h // 2), max(0, (w - 44) // 2),
+                      f"Aumente o terminal (mínimo {MIN_W}x{MIN_H}).", self.attr("err"))
+            self._refresh()
+            return
+        self._draw_header(h, w)
+        self._draw_tabs(h, w)
+        body_top, body_bottom = 2, h - 4  # linhas 2..h-4
+        if self.tab == "home":
+            self._draw_home(body_top, body_bottom, w)
+        elif self.tab == "accounts":
+            self._draw_accounts(body_top, body_bottom, w)
+        elif self.tab == "queue":
+            self._draw_queue(body_top, body_bottom, w)
+        elif self.tab == "history":
+            self._draw_history(body_top, body_bottom, w)
+        else:
+            self._draw_help(body_top, body_bottom, w)
+        self._draw_status(h, w)
+        self._draw_actions(h, w)
+        self._draw_keys(h, w)
+        if self.prompt:
+            self._draw_prompt(h, w)
+        if self.dialog:
+            self._draw_dialog(h, w)
+        self._place_cursor(h, w)
+        self._refresh()
+
+    def _refresh(self):
+        try:
+            self.screen.refresh()
+        except curses.error:
+            pass
+
+    def _draw_header(self, h, w):
+        title = f" ✉ Email Relay {APP_VERSION} · Tela de configuração "
+        self._fill(0, 0, w, self.attr("header"))
+        self._put(0, 0, title, self.attr("header"))
+        d = self.store.data
+        host = d.get("listen_host", "0.0.0.0")
+        port = d.get("listen_port", 25)
+        smtp = "ativo" if self.smtp_status() else "parado"
+        right = f" SMTP {smtp} em {host}:{port} "
+        self._put(0, max(len(title), w - len(right) - 1), right, self.attr("header"))
+
+    def _draw_tabs(self, h, w):
+        x = 0
+        self._fill(1, 0, w)
+        for idx, (key, label) in enumerate(TABS, start=1):
+            text = f" {idx} {label} "
+            active = key == self.tab
+            if active and self.focus == FOCUS_TABS:
+                attr = self.attr("button_focus")
+            elif active:
+                attr = self.attr("tab_on")
+            else:
+                attr = self.attr("muted")
+            self._put(1, x, text, attr)
+            self.regions.append((1, 1, x, x + len(text) - 1, "tab", key))
+            x += len(text) + 1
+        if self.tab == "accounts" and self.dirty():
+            self._put(1, x + 1, f"{self.sym['bullet']} não salvo", self.attr("warn"))
+
+    # --- Início
+    def _draw_home(self, y0, y1, w):
+        s = self.sym
+        dash = self.dashboard()
+        y = y0
+        if not dash["smtp"]:
+            host = self.store.data.get("listen_host", "0.0.0.0")
+            port = self.store.data.get("listen_port", 25)
+            msg = f" {s['warn']} O serviço SMTP não responde em {host}:{port}. No servidor: sudo systemctl start email-relay"
+            attr = self.attr("warn")
+        elif not dash["ready"]:
+            msg = f" {s['warn']} Nenhuma conta pronta para enviar. Pressione F6 para criar uma."
+            attr = self.attr("warn")
+        elif dash["dead"]:
+            msg = f" {s['warn']} {dash['dead']} mensagem(ns) com falha precisam de atenção (aba 3 Fila)."
+            attr = self.attr("warn")
+        else:
+            msg = f" {s['ok']} Tudo certo: o relay está pronto para enviar."
+            attr = self.attr("ok")
+        self._fill(y, 0, w, attr)
+        self._put(y, 0, msg[: w - 1], attr)
+        y += 2
+
+        kpis = [("Enviadas em 24 h", str(dash["sent24"]), None),
+                ("Aguardando", str(dash["waiting"]), None),
+                ("Com falha", str(dash["dead"]), "err" if dash["dead"] else None),
+                ("Contas prontas", f"{dash['ready']} de {dash['total']}",
+                 "warn" if dash["total"] and not dash["ready"] else None)]
+        gap = 2
+        bw = max(14, (w - 1 - gap * 3) // 4)
+        for i, (label, value, tone) in enumerate(kpis):
+            x = 1 + i * (bw + gap)
+            self._box(y, x, 3, bw)
+            self._put(y + 1, x + 1, str(value).center(bw - 2), self.attr(tone or "accent"))
+            self._put(y + 3, x + 1, short(label, bw), self.attr("muted"))
+        y += 5
+
+        if dash["last"]:
+            last = dash["last"]
+            self._put(y, 1, f"Último envio: {fmt_when(last.get('when'))} · para "
+                            f"{short(', '.join(last.get('to', [])), 40)} · via {short(last.get('account'), 30)}")
+            y += 1
+        else:
+            self._put(y, 1, "Nenhum envio registrado ainda.", self.attr("muted"))
+            y += 1
+        if dash["error"]:
+            self._put(y, 1, f"Erro mais recente: {short(dash['error'], w - 20)}", self.attr("err"))
+            y += 1
+        y += 1
+
+        ips = self._safe_call(local_ipv4_addresses, []) or []
+        port = self.store.data.get("listen_port", 25)
+        cfg = [f"Servidor: 127.0.0.1{' ou ' + ips[0] if ips else ''}",
+               f"Porta: {port}",
+               "Usuário e senha: deixe em branco",
+               "TLS: desativado"]
+        box_h = 2 + len(cfg)
+        if y + box_h + 4 <= y1:
+            self._box(y, 1, box_h, min(w - 2, 60), "Configure suas aplicações assim")
+            for i, line in enumerate(cfg):
+                self._put(y + 1 + i, 3, line)
+            y += box_h + 1
+
+        log_h = y1 - y + 1
+        if log_h >= 4:
+            self._box(y, 1, log_h, w - 2, "Atividade")
+            lines = self.log_lines[-(log_h - 2):] if self.log_lines else ["(nada ainda)"]
+            for i, line in enumerate(lines):
+                self._put(y + 1 + i, 3, short(line, w - 5), self.attr("muted") if i < len(lines) - 1 else 0)
+
+    # --- Contas
+    def _draw_accounts(self, y0, y1, w):
+        s = self.sym
+        rows = self.account_rows()
+        total = len(self.store.accounts)
+        list_w = max(24, min(34, w // 3))
+        on_list = self.focus == FOCUS_BODY and self.part == "list"
+        title = f"CONTAS ({len(rows)} de {total})" if self.accounts_search else f"CONTAS ({total})"
+        self._put(y0, 1, title, self.attr("accent") if on_list else self.attr("muted"))
+        y = y0 + 1
+        if self.accounts_search:
+            self._put(y, 1, short(f"/ {self.accounts_search}", list_w - 2), self.attr("warn"))
+            y += 1
+        entries = [(r[0], r[1], f"{s['dot']} {(s['star'] + ' ') if self.store.accounts[r[1]].get('is_default') else '  '}{r[2]}", r[3])
+                   for r in rows]
+        entries.append(("new", None, " + Nova conta", None))
+        max_rows = max(1, (y1 - y) + 1)
+        start = 0
+        if self.sel >= max_rows:
+            start = self.sel - max_rows + 1
+        for pos, (kind, acc_idx, text, sym) in enumerate(entries[start:start + max_rows]):
+            ridx = start + pos
+            selected = ridx == self.sel
+            if kind == "new":
+                attr = self.attr("focus") if selected and on_list else self.attr("accent")
+            else:
+                attr = self.attr("focus") if selected and on_list else 0
+            line = short(text, list_w - 1).ljust(list_w - 1)
+            self._put(y + pos, 1, line, attr)
+            if kind != "new" and not attr:
+                self._put(y + pos, 1, s["dot"], {"ok": self.attr("ok"), "paused": self.attr("warn"),
+                                                 "warn": self.attr("err")}[sym])
+            self.regions.append((y + pos, y + pos, 1, list_w, "account", "new" if kind == "new" else ridx))
+        self._draw_form(y0, y1, list_w + 2, w)
+
+    def _draw_form(self, y0, y1, fx, w):
+        s = self.sym
+        acc = self.editing
+        if acc is None:
+            return
+        label = acc.get("name") or acc.get("username") or "(conta nova)"
+        stored = self.store.get(self.editing_id) if self.editing_id else None
+        state = account_state(stored, acc)[1] if stored is not None else "não salva"
+        head = f"Conta: {short(label, 28)}"
+        on_fields = self.focus == FOCUS_BODY and self.part == "fields"
+        self._put(y0, fx, head, self.attr("accent") if on_fields else 0)
+        if self.dirty():
+            self._put(y0, fx + len(head) + 1, f"{s['bullet']} não salvo", self.attr("warn"))
+        info = (f"{PROVIDER_SHORT.get(acc.get('provider'), '?')} · "
+                f"{AUTH_LABEL.get(acc.get('auth_method'), '?')} · {state}")
+        self._put(y0 + 1, fx, short(info, w - fx - 2), self.attr("muted"))
+
+        problems = account_problems(normalize_account(acc))
+        if problems:
+            self._put(y0 + 2, fx, short(f"{s['warn']} Falta preencher: {' '.join(problems)}", w - fx - 2),
+                      self.attr("warn"))
+        else:
+            self._put(y0 + 2, fx, f"{s['ok']} Configuração completa.", self.attr("ok"))
+
+        fields = visible_fields(acc)
+        self.field_idx = min(self.field_idx, len(fields) - 1)
+        lines = []
+        current = None
+        for idx, f in enumerate(fields):
+            if f.section != current:
+                current = f.section
+                lines.append(("section", f.section))
+            lines.append(("field", idx))
+        y = y0 + 4
+        area = max(1, (y1 - 1) - y + 1)  # última linha fica para a dica do campo
+        focus_line = next(i for i, (k, v) in enumerate(lines) if k == "field" and v == self.field_idx)
+        start = max(0, focus_line - area + 1) if focus_line >= area else 0
+        label_w = 26
+        value_x = fx + 4 + label_w
+        for row, (kind, val) in enumerate(lines[start:start + area]):
+            yy = y + row
+            if kind == "section":
+                self._put(yy, fx, f"{s['arrow']} {val.upper()}", self.attr("accent"))
+                continue
+            f = fields[val]
+            is_focus = on_fields and val == self.field_idx
+            value = self._field_value(f)
+            if f.kind == "bool":
+                value = f"[{'x' if value else ' '}] {'sim' if value else 'não'}"
+            elif f.kind == "choice":
+                value = f"< {value} >"
+            attr = self.attr("focus") if is_focus else 0
+            if is_focus:
+                self._fill(yy, fx, w - fx - 1, attr)
+            marker = s["arrow"] if is_focus else " "
+            self._put(yy, fx + 1, f"{marker} {f.label:<{label_w}}", attr)
+            self._put(yy, value_x, short(value, w - value_x - 2), attr)
+            self.regions.append((yy, yy, fx, w - 1, "field", val))
+        f = fields[self.field_idx]
+        hint = (f.hint or FIELD_HINT_FALLBACK) if on_fields else FIELD_HINT_FALLBACK
+        self._put(y1, fx, short(f"i {hint}", w - fx - 1), self.attr("muted"))
+        if f.kind in ("text", "int", "secret"):
+            self._form_cursor_x = value_x + min(self.cursor, len(str(acc.get(f.key) or "")))
+            self._form_cursor_y = y + focus_line - start
+        else:
+            self._form_cursor_x = None
+
+    def _field_value(self, f):
+        val = self.editing.get(f.key)
+        if f.kind == "bool":
+            return bool(val)
+        if f.kind == "secret":
+            text = str(val or "")
+            return "(vazio)" if not text else f"•••••• ({len(text)} caracteres)"
+        if f.kind == "choice":
+            return {"provider": PROVIDER_SHORT, "security": SECURITY_LABEL,
+                    "auth_method": AUTH_LABEL}[f.key].get(val, str(val))
+        if f.key == "from_address" and not val:
+            return "(vazio = e-mail da caixa)"
         if val is None:
             return ""
         return str(val)
 
-    def _hint(self):
-        acc = self.editing
-        if self.input_prompt:
-            return ""
-        provider = acc.get("provider")
-        auth = acc.get("auth_method")
-        if provider == "microsoft365" and auth == "oauth2":
-            return "M365/OAuth2: Client ID do app Azure AD + Tenant. Use 'Obter token' ou 'Importar txt' (F8)."
-        if provider == "microsoft365":
-            return "M365/senha: a Microsoft bloqueia SMTP Basic Auth na maioria dos tenants — prefira OAuth2 ou SMTP AUTH habilitado."
-        if provider == "google" and auth == "oauth2":
-            return "Google/OAuth2: Client ID + Secret do Google Cloud Console. Use 'Obter token' ou 'Importar txt' (F8)."
-        if provider == "google":
-            return "Google/senha: use uma Senha de app (requer verificação em 2 etapas), não a senha da conta."
-        if auth == "oauth2":
-            return "OAuth2 em provedor personalizado: cole o refresh token manualmente."
-        return "Tab alterna o foco · F2 Salvar · F3 Validar · F4 Enviar teste · F7 Obter token"
-
-    def draw(self, stdscr):
-        h, w = stdscr.getmaxyx()
-        self.regions = []
-        accent = curses.color_pair(1) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD
-        focus_attr = curses.color_pair(3) if curses.has_colors() else curses.A_REVERSE
-        ok_attr = curses.color_pair(4) if curses.has_colors() else 0
-        err_attr = curses.color_pair(5) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD
-
-        self._safe(stdscr, 0, 0, " Email Relay — Configuração de contas ".ljust(w), accent)
-        sub = (f" Relay local: {self.store.data.get('listen_host', '0.0.0.0')}:"
-               f"{self.store.data.get('listen_port', 25)} (alterar no config.json e reiniciar) "
-               f"· config: {self.store.path}")
-        self._safe(stdscr, 1, 0, sub[:w - 1])
-
-        list_w = max(24, min(34, w // 3))
-        top, bottom = 3, h - 7
-        if bottom <= top + 2:
-            bottom = top + 3
-
-        # --- lista de contas
-        self._safe(stdscr, top, 1, "CONTAS (↑/↓)", accent if self.focus == 0 else 0)
-        for idx, acc in enumerate(self.store.accounts):
-            y = top + 1 + idx
-            if y >= bottom:
-                break
-            label = acc.get("name") or acc.get("username") or "(sem nome)"
-            marker = "*" if acc.get("is_default") else " "
-            state = "" if acc.get("enabled", True) else " [off]"
-            text = f"{marker} {label}{state}"
-            attr = curses.A_REVERSE if idx == self.selected and self.selected >= 0 else 0
-            self._safe(stdscr, y, 1, text[:list_w - 1], attr)
-            self.regions.append((y, y, 1, list_w, "account", idx))
-        if not self.store.accounts:
-            self._safe(stdscr, top + 1, 1, "(nenhuma conta — F5 para criar)")
-        if self.selected == -1 and self.editing is not None:
-            self._safe(stdscr, bottom - 1, 1, "editando conta nova (não salva)", err_attr)
-
-        # --- campos
-        fx = list_w + 2
-        self._safe(stdscr, top, fx, "DADOS DA CONTA", accent if self.focus == 1 else 0)
-        self._safe(stdscr, top + 1, fx, self._hint()[: max(10, w - fx - 1)])
-        field_top = top + 3
-        visible = max(1, bottom - field_top)
-        start = 0
-        if self.field_idx >= visible:
-            start = self.field_idx - visible + 1
-        for row in range(visible):
-            idx = start + row
-            if idx >= len(FIELDS):
-                break
-            key, label, kind = FIELDS[idx]
-            y = field_top + row
-            is_focus = self.focus == 1 and idx == self.field_idx
-            prefix = "» " if is_focus else "  "
-            value = self._field_value(key, kind)
-            if kind in ("choice", "bool"):
-                value = f"< {value} >"
-            text = f"{prefix}{label:<32} {value}"
-            self._safe(stdscr, y, fx, text[: max(10, w - fx - 1)], focus_attr if is_focus else 0)
-            self.regions.append((y, y, fx, w - 1, "field", idx))
-            if is_focus and kind in ("text", "int", "secret"):
-                cursor_x = fx + len(f"{prefix}{label:<32} ") + min(self.cursor, len(str(self.editing.get(key) or "")))
-                if cursor_x < w - 1:
-                    try:
-                        stdscr.move(y, cursor_x)
-                    except curses.error:
-                        pass
-
-        # --- status / log
-        log_top = h - 6
-        status_attr = ok_attr if self.status_kind == "ok" else err_attr if self.status_kind == "err" else 0
-        self._safe(stdscr, log_top, 0, self.status[: w - 1], status_attr)
-        if self.input_prompt:
-            label, buf, _kind = self.input_prompt
-            self._safe(stdscr, log_top + 1, 0, (label + buf)[: w - 1], curses.A_BOLD)
-        else:
-            tail = self.log_lines[-(len(self.log_lines) % 1000):]
-            shown = tail[-3:] if tail else []
-            for i, line in enumerate(shown):
-                self._safe(stdscr, log_top + 1 + i, 0, ("  " + line)[: w - 1])
-        if self.busy:
-            self._safe(stdscr, log_top, w - 12, "processando…")
-
-        # --- botões
-        btn_y = h - 2
+    # --- Fila
+    def _draw_queue(self, y0, y1, w):
+        s = self.sym
+        sub, items, counts = self.queue_data()
         x = 1
-        for label in BUTTONS:
-            text = f"[ {label} ]"
-            attr = curses.A_REVERSE if self.focus == 2 else 0
-            if label == "Excluir" and self.confirm_delete:
-                attr |= err_attr
-            if label == "Limpar fila" and self.confirm_purge:
-                attr |= err_attr
-            self._safe(stdscr, btn_y, x, text, attr)
-            self.regions.append((btn_y, btn_y, x, x + len(text) - 1, "button", label))
+        for i, (key, label) in enumerate(QUEUE_GROUPS):
+            text = f" {label} ({counts.get(key, 0)}) "
+            focused = i == self.queue_group and self.part == "groups" and self.focus == FOCUS_BODY
+            attr = self.attr("button_focus") if focused else (
+                self.attr("tab_on") if i == self.queue_group else self.attr("muted"))
+            if key == "dead" and counts.get("dead") and i != self.queue_group:
+                attr = self.attr("danger")
+            self._put(y0, x, text, attr)
+            self.regions.append((y0, y0, x, x + len(text) - 1, "queue-group", i))
             x += len(text) + 1
-        keys_help = "F2 Salvar · F3 Validar · F4 Teste · F5 Nova · F6 Excluir · F7 Token · F8 Importar · F9 Flush · F10 Limpar · Esc Sair"
-        self._safe(stdscr, h - 1, 0, keys_help[: w - 1])
-
-    # ------------------------------------------------------------------
-    # entrada
-    # ------------------------------------------------------------------
-    def _move_field(self, delta):
-        self.field_idx = (self.field_idx + delta) % len(FIELDS)
-        key, _label, kind = FIELDS[self.field_idx]
-        self.cursor = len(str(self.editing.get(key) or "")) if kind in ("text", "int", "secret") else 0
-
-    def _adjust_choice(self, step):
-        key, _label, kind = FIELDS[self.field_idx]
-        if kind == "choice":
-            order = {"provider": PROVIDER_ORDER, "security": SECURITY_ORDER,
-                     "auth_method": AUTH_ORDER}[key]
-            old = self.editing.get(key)
-            self.editing[key] = _cycle(order, old, step)
-            if key == "provider":
-                self._apply_provider_preset(old)
-        elif kind == "bool":
-            self.editing[key] = not bool(self.editing.get(key))
-
-    def _type_char(self, ch):
-        key, _label, kind = FIELDS[self.field_idx]
-        if kind not in ("text", "int", "secret"):
-            return
-        if kind == "int" and not ch.isdigit():
-            return
-        text = str(self.editing.get(key) or "")
-        text = text[: self.cursor] + ch + text[self.cursor:]
-        self.editing[key] = int(text) if kind == "int" and text.isdigit() else text
-        self.cursor += 1
-
-    def _backspace(self):
-        key, _label, kind = FIELDS[self.field_idx]
-        if kind not in ("text", "int", "secret") or self.cursor <= 0:
-            return
-        text = str(self.editing.get(key) or "")
-        text = text[: self.cursor - 1] + text[self.cursor:]
-        self.cursor -= 1
-        self.editing[key] = int(text) if kind == "int" and text.isdigit() else text
-
-    def _do_import_prompt(self):
-        self.input_prompt = ("Caminho do arquivo .txt OAuth2: ", "", "import_path")
-        self._set_status("Informe o caminho do .txt (modelo: main.py oauth2-template) e pressione Enter.")
-
-    def _finish_import_path(self, path_text):
-        try:
-            acc = load_oauth2_txt(path_text)
-        except (ValueError, FileNotFoundError, OSError) as exc:
-            self._set_status(f"ERRO ao ler o .txt: {exc}", "err")
-            return
-        # dedupe por provedor+usuario, preservando o id se ja existir
-        for idx, stored in enumerate(self.store.accounts):
-            if (stored.get("provider") == acc.get("provider")
-                    and (stored.get("username") or "").strip().lower()
-                    == (acc.get("username") or "").strip().lower()):
-                acc["id"] = stored.get("id")
-                if not (acc.get("name") or "").strip():
-                    acc["name"] = stored.get("name") or ""
-                self.selected = idx
-                break
+        self._put(y0, x + 1, "/ buscar" if not self.queue_search else f"busca: {short(self.queue_search, 30)}",
+                  self.attr("muted"))
+        y = y0 + 2
+        det_h = 6
+        table_bottom = y1 - det_h - 1
+        header = f"{'Quando':<13} {'Para':<26} {'Assunto':<24} {'Tent.':>5}  {'KB':>6}"
+        if table_bottom - y >= 2:
+            self._put(y, 1, fit(header, w - 3), self.attr("accent"))
+            y += 1
+            max_rows = table_bottom - y + 1
+            self.table_idx = max(0, min(self.table_idx, max(0, len(items) - 1)))
+            start = max(0, self.table_idx - max_rows + 1) if self.table_idx >= max_rows else 0
+            for pos in range(max_rows):
+                ridx = start + pos
+                if ridx >= len(items):
+                    break
+                m = items[ridx]
+                line = (f"{fmt_when(m.get('created')):<13} {short(', '.join(m.get('rcpts', [])), 26):<26} "
+                        f"{short(m.get('subject') or '(sem assunto)', 24):<24} {int(m.get('attempts', 0)):>5}  "
+                        f"{m.get('size', 0) / 1024:>6.1f}")
+                selected = ridx == self.table_idx
+                attr = self.attr("focus") if selected and self.focus == FOCUS_BODY and self.part == "table" else 0
+                self._put(y + pos, 1, fit(line, w - 3), attr)
+                if not selected and m.get("last_error"):
+                    self._put(y + pos, w - 2, "", self.attr("err"))
+                self.regions.append((y + pos, y + pos, 1, w - 2, "queue-row", ridx))
+            if not items:
+                msg = "Nenhuma mensagem aqui." if not self.queue_search else "Nada encontrado com essa busca."
+                self._put(y, 3, msg, self.attr("ok") if sub == "dead" else self.attr("muted"))
+        dy = y1 - det_h
+        self._box(dy, 1, det_h, w - 2, "Detalhes")
+        meta = self._selected_message()
+        if meta:
+            self._put(dy + 1, 3, short(f"De: {meta.get('envelope_from')} · ID {meta.get('id')} · "
+                                       f"criada em {fmt_when(meta.get('created'), full=True)}", w - 5),
+                      self.attr("muted"))
+            if meta.get("last_error"):
+                self._put(dy + 2, 3, short(f"{s['err']} {meta['last_error']}", w - 5), self.attr("err"))
+            else:
+                self._put(dy + 2, 3, f"{s['ok']} Sem erro registrado.", self.attr("ok"))
+            next_try = float(meta.get("next_retry", 0) or 0)
+            if next_try and next_try > self.clock():
+                self._put(dy + 3, 3, f"Próxima tentativa: {fmt_when(next_try)}", self.attr("muted"))
+            self._put(dy + det_h - 2, 3, "F7 tenta de novo · F8 apaga · F6 envia pendentes agora · F9 limpa a fila",
+                      self.attr("muted"))
         else:
-            self.selected = len(self.store.accounts)  # posicao da nova conta apos salvar
-        try:
-            self.store.persist_account(acc)
-        except Exception as exc:
-            self._set_status(f"ERRO ao salvar a conta importada: {exc}", "err")
+            self._put(dy + 1, 3, "Selecione uma mensagem com ↑↓ para ver o detalhe.", self.attr("muted"))
+
+    # --- Histórico
+    def _draw_history(self, y0, y1, w):
+        items = self.history_items()
+        head = f"Histórico de envios ({len(items)})"
+        self._put(y0, 1, head, self.attr("accent"))
+        self._put(y0, 1 + len(head) + 1,
+                  "/ buscar" if not self.history_search else f"busca: {short(self.history_search, 30)}",
+                  self.attr("muted"))
+        y = y0 + 2
+        header = f"{'Quando':<18} {'Para':<28} {'Assunto':<26} Conta"
+        if y1 - y < 1:
             return
-        self.editing = None
-        self._load_selected()
-        self._set_status(
-            f"Conta importada do .txt: {acc.get('name') or acc.get('username')} "
-            f"[{acc.get('provider')}/{acc.get('auth_method')}].",
-            "ok",
-        )
+        self._put(y, 1, fit(header, w - 3), self.attr("accent"))
+        y += 1
+        max_rows = y1 - y + 1
+        items = items[:500]
+        start = max(0, self.table_idx - max_rows + 1) if self.table_idx >= max_rows else 0
+        for pos in range(max_rows):
+            ridx = start + pos
+            if ridx >= len(items):
+                break
+            h = items[ridx]
+            line = (f"{fmt_when(h.get('when')):<18} {short(', '.join(h.get('to', [])), 28):<28} "
+                    f"{short(h.get('subject') or '(sem assunto)', 26):<26} {short(h.get('account'), 20)}")
+            selected = ridx == self.table_idx and self.focus == FOCUS_BODY
+            self._put(y + pos, 1, fit(line, w - 3), self.attr("focus") if selected else 0)
+            self.regions.append((y + pos, y + pos, 1, w - 2, "hist-row", ridx))
+        if not items:
+            self._put(y, 3, "Nenhum envio registrado." if not self.history_search else "Nada encontrado.", self.attr("muted"))
 
-    def _handle_input_prompt(self, key):
-        label, buf, kind = self.input_prompt
-        if key in (10, 13, curses.KEY_ENTER):
-            self.input_prompt = None
-            if buf.strip():
-                if kind == "import_path":
-                    self._finish_import_path(buf.strip())
-                else:
-                    self._finish_google_code(buf.strip())
-            return True
-        if key == 27:
-            self.input_prompt = None
-            self._set_status("Entrada cancelada.")
-            return True
-        if key in (curses.KEY_BACKSPACE, 127, 8):
-            buf = buf[:-1]
-        elif 32 <= key < 0x110000:
-            buf += chr(key)
-        self.input_prompt = (label, buf, kind)
-        return True
+    # --- Ajuda
+    def help_lines(self):
+        return [
+            ("Como funciona", "accent"),
+            ("As aplicações desta máquina entregam na porta 25; o relay grava na fila e", 0),
+            ("envia pelo provedor (Microsoft 365, Google ou SMTP) com retry automático.", 0),
+            ("", 0),
+            ("Primeiros passos", "accent"),
+            ("1. Aba Contas (2): F6 Nova conta, escolha o provedor, preencha e F7 Salvar.", 0),
+            ("2. OAuth2 (Microsoft 365/Google): F11 Obter token ou F12 Importar .txt.", 0),
+            ("3. Selecione a conta e use F9 Enviar teste para conferir na caixa.", 0),
+            ("", 0),
+            ("Quando algo falha", "accent"),
+            ("Aba Fila (3) → grupo 'Com falha': leia o erro, corrija a conta e F7 Tentar de novo.", 0),
+            ("", 0),
+            ("Teclas", "accent"),
+            ("1-5 .................... ir para a aba          Tab / Shift-Tab ... trocar de área", 0),
+            ("↑↓ ..................... navegar               ←→ ................ aba, escolha, cursor", 0),
+            ("Enter .................. abrir / ativar        / .................. buscar", 0),
+            ("F6 ..................... Nova conta (Contas)   F7 ................. Salvar / Tentar de novo", 0),
+            ("F8 ..................... Validar / Apagar msg  F9 ................. Enviar teste / Flush / Limpar", 0),
+            ("F10 .................... Excluir conta         F11 ................ Obter token", 0),
+            ("F12 .................... Importar .txt         ? .................. esta ajuda", 0),
+            ("Esc .................... fechar janela, voltar ou sair (avisa se não salvou)", 0),
+            ("", 0),
+            ("No servidor", "accent"),
+            ("sudo email-relay status · sudo mailq · sudo tail -f /var/log/mail.log", 0),
+            ("Tela web: https://<servidor>:8501 (mais completa, com rede e tema).", 0),
+        ]
 
-    def _handle_mouse(self, stdscr):
+    def _draw_help(self, y0, y1, w):
+        lines = self.help_lines()
+        area = y1 - y0 + 1
+        self.help_scroll = max(0, min(self.help_scroll, max(0, len(lines) - area)))
+        for i, (text, tone) in enumerate(lines[self.help_scroll: self.help_scroll + area]):
+            self._put(y0 + i, 1, text, self.attr(tone) if tone else 0)
+        if len(lines) > area:
+            self._put(y1, w - 6, "↑↓ rola", self.attr("muted"))
+
+    # --- barra de status, ações e teclas
+    def _draw_status(self, h, w):
+        y = h - 3
+        s = self.sym
+        if self.busy:
+            frames = s["spinner"]
+            frame = frames[int((self.clock() - self.busy_since) * 8) % len(frames)]
+            spin = f"{frame} {self.busy_label} ({int(self.clock() - self.busy_since)}s)"
+        else:
+            spin = ""
+        icon = {"ok": s["ok"], "err": s["err"], "warn": s["warn"]}.get(self.status_kind, s["bullet"])
+        attr = self.attr(self.status_kind) if self.status_kind in ("ok", "err", "warn") else 0
+        self._fill(y, 0, w)
+        self._put(y, 0, f" {icon} {short(self.status, w - len(spin) - 6)}", attr)
+        if spin:
+            self._put(y, max(0, w - len(spin) - 2), spin, self.attr("accent"))
+
+    def _draw_actions(self, h, w):
+        y = h - 2
+        self._fill(y, 0, w)
+        acts = self.actions()
+        self.action_idx = max(0, min(self.action_idx, max(0, len(acts) - 1)))
+        x = 1
+        for idx, (key, label, _fn, enabled, danger) in enumerate(acts):
+            focused = self.focus == FOCUS_ACTIONS and idx == self.action_idx
+            text_len = len(f" {key} {label} ") + 3
+            if x + text_len > w:
+                break
+            x = self._button(y, x, f"{key} {label}", focused, enabled, danger, kind="button")
+            x += 3
+        for ridx, (y1, y2, x1, x2, kind, data) in enumerate(self.regions):
+            if kind == "button":
+                for idx, (key, label, *_rest) in enumerate(acts):
+                    if data == f"{key} {label}":
+                        self.regions[ridx] = (y1, y2, x1, x2, "button", idx)
+                        break
+
+    def _keys_help(self):
+        if self.tab == "accounts":
+            if self.part == "fields" and self.focus == FOCUS_BODY:
+                return "digite para editar · ←→ escolha/cursor · ↑↓ campo · Tab área · Esc lista · ? ajuda"
+            return "↑↓ conta · Enter abrir · F6 nova · / busca · Tab área · 1-5 aba · Esc sair · ? ajuda"
+        if self.tab == "queue":
+            return "←→ grupo · ↑↓ mensagem · / busca · F6-F9 ações · Tab botões · 1-5 aba · Esc sair"
+        return "1-5 aba · Tab troca de área · Enter aciona o botão · ? ajuda · Esc sair"
+
+    def _draw_keys(self, h, w):
+        self._fill(h - 1, 0, w, self.attr("muted"))
+        self._put(h - 1, 1, short(self._keys_help(), w - 2), self.attr("muted"))
+
+    def _draw_prompt(self, h, w):
+        p = self.prompt
+        lines = list(p.get("pre", []))
+        box_h = 2 + len(lines) + 1
+        bw = min(w - 4, max(40, max(len(x) for x in lines + [p["label"]]) + 6))
+        bw = min(bw, w - 2)
+        by = max(1, (h - box_h) // 2)
+        for row in range(by, by + box_h):
+            self._fill(row, 1, bw, 0)
+        self._box(by, 1, box_h, bw, lines[0] if lines else "Entrada")
+        body = lines[1:] if lines else []
+        for i, line in enumerate(body[: box_h - 3]):
+            self._put(by + 1 + i, 3, short(line, bw - 4), self.attr("muted") if not line else 0)
+        ly = by + box_h - 2
+        self._put(ly, 3, f"{p['label']}: ", self.attr("accent"))
+        shown = "*" * len(p["buf"]) if p["secret"] else p["buf"]
+        self._put(ly, 3 + len(p["label"]) + 2, shown)
+        self._prompt_cursor = (ly, 3 + len(p["label"]) + 2 + len(shown))
+
+    def _dialog_box(self, h, w):
+        d = self.dialog
+        lines = d["lines"]
+        btn_text = sum(len(f" {b[0]} ") + 3 for b in d["buttons"]) + 2
+        width = max([len(d["title"]) + 6, btn_text] + [len(x) + 8 for x in lines])
+        bw = min(w - 2, max(40, width))
+        bh = len(lines) + 6  # borda, texto, vazio, botões, dica, borda
+        by = max(1, (h - bh) // 2)
+        bx = max(1, (w - bw) // 2)
+        return d, lines, bw, bh, by, bx
+
+    def _draw_dialog(self, h, w):
+        d, lines, bw, bh, by, bx = self._dialog_box(h, w)
+        for row in range(by, by + bh):
+            self._fill(row, bx, bw, 0)
+        self._box(by, bx, bh, bw, d["title"])
+        for i, line in enumerate(lines):
+            self._put(by + 1 + i, bx + 3, short(line, bw - 6),
+                      self.attr("muted") if line.startswith("   ") else 0)
+        x = bx + 2
+        by_btn = by + bh - 3
+        for idx, (label, _val, tone) in enumerate(d["buttons"]):
+            focused = idx == d["idx"]
+            x = self._button(by_btn, x, label, focused, True, tone == "danger", kind="dialog-button") + 2
+        hint = "←→ escolher · Enter confirmar · Esc cancelar" if d.get("allow_escape", True) else "Enter para fechar"
+        self._put(by_btn + 1, bx + 3, short(hint, bw - 4), self.attr("muted"))
+
+    def _place_cursor(self, h, w):
+        pos = None
+        if self.prompt:
+            pos = getattr(self, "_prompt_cursor", None)
+        elif (self.tab == "accounts" and self.focus == FOCUS_BODY and self.part == "fields" and not self.dialog):
+            f = self._field()
+            if f is not None and f.kind in ("text", "int", "secret"):
+                cx = getattr(self, "_form_cursor_x", None)
+                cy = getattr(self, "_form_cursor_y", None)
+                if cx is not None and cy is not None:
+                    pos = (cy, cx)
+        try:
+            if pos:
+                self.screen.move(pos[0], min(pos[1], w - 2))
+            else:
+                self.screen.move(h - 1, 0)
+        except curses.error:
+            pass
+
+    # ------------------------------------------------------------------
+    # mouse
+    # ------------------------------------------------------------------
+    def _handle_mouse(self):
         try:
             _id, x, y, _z, bstate = curses.getmouse()
         except curses.error:
             return True
-        if not (bstate & curses.BUTTON1_PRESSED):
+        if not (bstate & (curses.BUTTON1_PRESSED | curses.BUTTON1_CLICKED)):
             return True
-        for (y1, y2, x1, x2, action, data) in self.regions:
-            if y1 <= y <= y2 and x1 <= x <= x2:
-                if action == "account":
-                    self.selected = data
-                    self._load_selected()
-                    self.focus = 0
-                elif action == "field":
-                    self.field_idx = data
-                    self.focus = 1
-                    key, _label, kind = FIELDS[data]
-                    self.cursor = len(str(self.editing.get(key) or "")) if kind in ("text", "int", "secret") else 0
-                elif action == "button":
-                    self.focus = 2
-                    return self._press_button(data)
-                return True
+        if self.dialog:
+            for (y1, y2, x1, x2, kind, data) in self.regions:
+                if kind == "dialog-button" and y1 <= y <= y2 and x1 <= x <= x2:
+                    idx = [i for i, b in enumerate(self.dialog["buttons"]) if b[0] == data][0]
+                    self.dialog["idx"] = idx
+                    self._handle_dialog(10)
+                    return True
+            return True
+        if self.prompt:
+            return True
+        for (y1, y2, x1, x2, kind, data) in self.regions:
+            if not (y1 <= y <= y2 and x1 <= x <= x2):
+                continue
+            if kind == "tab":
+                self.focus = FOCUS_TABS
+                self.switch_tab_guarded(data)
+            elif kind == "account":
+                self.focus = FOCUS_BODY
+                self.part = "list"
+                self._select_row(len(self.store.accounts) if data == "new" else data)
+            elif kind == "account-list":
+                self.focus = FOCUS_BODY
+                self.part = "list"
+            elif kind == "field":
+                self.focus = FOCUS_BODY
+                self.part = "fields"
+                self.field_idx = data
+                f = self._field()
+                self.cursor = len(str(self.editing.get(f.key) or "")) if f and f.kind in ("text", "int", "secret") else 0
+            elif kind == "queue-group":
+                self.focus = FOCUS_BODY
+                self.part = "groups"
+                self.queue_group = data
+                self.table_idx = 0
+                self._invalidate()
+            elif kind == "queue-row":
+                self.focus = FOCUS_BODY
+                self.part = "table"
+                self.table_idx = data
+            elif kind == "hist-row":
+                self.table_idx = data
+            elif kind == "button":
+                self.focus = FOCUS_ACTIONS
+                self.action_idx = data
+                self._run_action(data)
+            return True
         return True
 
-    def run(self, stdscr):
+    # ------------------------------------------------------------------
+    # teclado
+    # ------------------------------------------------------------------
+    def handle_key(self, key):
+        """Processa uma tecla. Retorna False quando a tela deve fechar."""
+        if self.dialog:
+            self._handle_dialog(key)
+            return True
+        if self.prompt:
+            self._handle_prompt(key)
+            return True
+        if key == curses.KEY_MOUSE:
+            return self._handle_mouse()
+
+        # teclas globais
+        fkeys = {curses.KEY_F1: "home", curses.KEY_F2: "accounts", curses.KEY_F3: "queue",
+                 curses.KEY_F4: "history", curses.KEY_F5: "help"}
+        if key in fkeys:
+            self.switch_tab_guarded(fkeys[key])
+            return True
+        if key in self.ACTION_KEYS:
+            self._run_action_key(self.ACTION_KEYS[key])
+            return True
+        if ord("1") <= key <= ord("5") and not self._typing() and self.focus != FOCUS_TABS:
+            self.switch_tab_guarded(TABS[key - ord("1")][0])
+            return True
+        if key == ord("?") and not self._typing():
+            self._open_dialog("Ajuda rápida", [
+                "Tab/Shift-Tab .... troca de área (abas → conteúdo → ações)",
+                "1-5 .............. vai direto para a aba",
+                "←→ ................ aba, escolha ou cursor do texto",
+                "↑↓ ................ navega na lista e nos campos",
+                "Enter ............. abrir a conta, acionar o botão",
+                "/ ................. buscar (Contas, Fila, Histórico)",
+                "Aba 5 Ajuda ....... primeiros passos completos",
+                "Esc ............... fechar, voltar ou sair",
+            ], [("Fechar", "cancel", "plain")], lambda _r: None)
+            return True
+        if key == 27:  # Esc
+            if self.focus == FOCUS_ACTIONS:
+                self.focus = FOCUS_BODY
+                return True
+            if self.tab == "accounts" and self.focus == FOCUS_BODY and self.part == "fields":
+                self.part = "list"
+                return True
+            if self.accounts_search or self.queue_search or self.history_search:
+                self.accounts_search = self.queue_search = self.history_search = ""
+                self._set_status("Busca limpa.")
+                return True
+            if self.focus == FOCUS_BODY:
+                self.focus = FOCUS_TABS
+                return True
+            running = [True]
+
+            def quit_now():
+                running[0] = False
+
+            self._guard(quit_now, "a conta em edição")
+            return running[0]
+        if key in (9, curses.KEY_BTAB):
+            step = 1 if key == 9 else -1
+            self.focus = (self.focus + step) % 3
+            if self.focus == FOCUS_BODY and self.tab == "accounts" and self.part != "fields":
+                self.part = "list"
+            if self.focus == FOCUS_TABS and step < 0 and self.tab == "accounts" and self.dirty():
+                pass
+            return True
+
+        if self.focus == FOCUS_TABS:
+            if key in (curses.KEY_LEFT, curses.KEY_RIGHT, ord("h"), ord("l")):
+                keys = [t[0] for t in TABS]
+                i = (keys.index(self.tab) + (-1 if key in (curses.KEY_LEFT, ord("h")) else 1)) % len(keys)
+                self.switch_tab_guarded(keys[i])
+                return True
+            if key in (curses.KEY_DOWN, 10, 13, curses.KEY_ENTER):
+                self.focus = FOCUS_BODY
+                return True
+            if key == ord("q"):
+                running = [True]
+
+                def quit_now():
+                    running[0] = False
+
+                self._guard(quit_now, "a conta em edição")
+                return running[0]
+            if ord("1") <= key <= ord("5"):
+                self.switch_tab_guarded(TABS[key - ord("1")][0])
+            return True
+        if self.focus == FOCUS_ACTIONS:
+            acts = self.actions()
+            if key in (curses.KEY_LEFT, curses.KEY_UP):
+                self.action_idx = (self.action_idx - 1) % max(1, len(acts))
+            elif key in (curses.KEY_RIGHT, curses.KEY_DOWN):
+                self.action_idx = (self.action_idx + 1) % max(1, len(acts))
+            elif key in (10, 13, curses.KEY_ENTER, ord(" ")):
+                self._run_action(self.action_idx)
+            return True
+
+        if self.tab == "accounts":
+            return self._key_accounts(key)
+        if self.tab == "queue":
+            return self._key_queue(key)
+        if self.tab == "history":
+            return self._key_history(key)
+        if self.tab == "help":
+            if key in (curses.KEY_DOWN, ord("j")):
+                self.help_scroll += 1
+            elif key in (curses.KEY_UP, ord("k")):
+                self.help_scroll = max(0, self.help_scroll - 1)
+            return True
+        # home
+        if key == ord("n"):
+            self._request_new()
+        elif key in (10, 13, curses.KEY_ENTER):
+            self.switch_tab_guarded("accounts")
+        elif ord("1") <= key <= ord("5"):
+            self.switch_tab_guarded(TABS[key - ord("1")][0])
+        return True
+
+    def _typing(self):
+        return (self.tab == "accounts" and self.focus == FOCUS_BODY and self.part == "fields"
+                and not self.prompt and not self.dialog)
+
+    def _key_accounts(self, key):
+        if self.part == "list":
+            rows = self.account_rows()
+            last = len(rows)
+            if key in (curses.KEY_UP, ord("k")):
+                self._select_row(max(0, self.sel - 1))
+            elif key in (curses.KEY_DOWN, ord("j")):
+                self._select_row(min(last, self.sel + 1))
+            elif key in (10, 13, curses.KEY_ENTER, curses.KEY_RIGHT, ord("e")):
+                if self.sel >= len(rows):
+                    self._request_new()
+                self.part = "fields"
+                self.field_idx = 0
+                f = self._field()
+                self.cursor = len(str(self.editing.get(f.key) or "")) if f and f.kind in ("text", "int", "secret") else 0
+            elif key in (ord("/"),):
+                self._open_prompt("Buscar conta (nome, e-mail, provedor)", self.accounts_search, self._set_account_search)
+            elif ord("1") <= key <= ord("5"):
+                self.switch_tab_guarded(TABS[key - ord("1")][0])
+            return True
+        # campos
+        f = self._field()
+        if f is None:
+            return True
+        if key == curses.KEY_UP:
+            self._move_field(-1)
+        elif key == curses.KEY_DOWN:
+            self._move_field(1)
+        elif key == curses.KEY_LEFT:
+            if f.kind in ("text", "int", "secret"):
+                if self.cursor == 0:
+                    self.part = "list"
+                else:
+                    self.cursor -= 1
+            else:
+                self._adjust_choice(-1)
+        elif key == curses.KEY_RIGHT:
+            if f.kind in ("text", "int", "secret"):
+                self.cursor = min(len(str(self.editing.get(f.key) or "")), self.cursor + 1)
+            else:
+                self._adjust_choice(1)
+        elif key in (curses.KEY_HOME, 1):
+            self.cursor = 0
+        elif key in (curses.KEY_END, 5):
+            self.cursor = len(str(self.editing.get(f.key) or "")) if f.kind in ("text", "int", "secret") else 0
+        elif key in (curses.KEY_BACKSPACE, 127, 8):
+            self._backspace()
+        elif key == curses.KEY_DC:
+            self._delete_char()
+        elif key in (10, 13, curses.KEY_ENTER):
+            if f.kind in ("choice", "bool"):
+                self._adjust_choice(1)
+            else:
+                if self.field_idx == len(visible_fields(self.editing)) - 1:
+                    self.focus = FOCUS_ACTIONS
+                    self.action_idx = 0
+                else:
+                    self._move_field(1)
+        elif key == ord(" "):
+            if f.kind in ("choice", "bool"):
+                self._adjust_choice(1)
+            else:
+                self._type_char(" ")
+        elif key in (ord("/"), ord("?")):
+            self._type_char(chr(key))
+        elif 32 <= key < 0x110000:
+            self._type_char(chr(key))
+        return True
+
+    def _set_account_search(self, text):
+        self.accounts_search = "" if text == "-" else text
+        rows = self.account_rows()
+        if self.sel > len(rows):
+            self._select_row(len(rows))
+        self._set_status(f"{len(rows)} conta(s) encontradas." if self.accounts_search else "Busca limpa.")
+
+    def _key_queue(self, key):
+        sub, items, _counts = self.queue_data()
+        if self.part == "groups":
+            if key in (curses.KEY_LEFT, ord("h")):
+                self.queue_group = (self.queue_group - 1) % len(QUEUE_GROUPS)
+                self.table_idx = 0
+                self._invalidate()
+            elif key in (curses.KEY_RIGHT, ord("l")):
+                self.queue_group = (self.queue_group + 1) % len(QUEUE_GROUPS)
+                self.table_idx = 0
+                self._invalidate()
+            elif key in (curses.KEY_DOWN, 10, 13, curses.KEY_ENTER):
+                if items:
+                    self.part = "table"
+            elif key == ord("/"):
+                self._open_prompt("Buscar na fila (destinatário, assunto, erro)", self.queue_search, self._set_queue_search)
+            elif ord("1") <= key <= ord("5"):
+                self.switch_tab_guarded(TABS[key - ord("1")][0])
+            return True
+        if key in (curses.KEY_UP, ord("k")):
+            self.table_idx = max(0, self.table_idx - 1)
+        elif key in (curses.KEY_DOWN, ord("j")):
+            self.table_idx = min(max(0, len(items) - 1), self.table_idx + 1)
+        elif key == curses.KEY_LEFT:
+            self.part = "groups"
+        elif key == ord("/"):
+            self._open_prompt("Buscar na fila (destinatário, assunto, erro)", self.queue_search, self._set_queue_search)
+        elif ord("1") <= key <= ord("5"):
+            self.switch_tab_guarded(TABS[key - ord("1")][0])
+        return True
+
+    def _set_queue_search(self, text):
+        self.queue_search = "" if text == "-" else text
+        self.table_idx = 0
+        self._invalidate()
+        _sub, items, _c = self.queue_data()
+        self._set_status(f"{len(items)} mensagem(ns) encontradas." if self.queue_search else "Busca limpa.")
+
+    def _key_history(self, key):
+        items = self.history_items()
+        if key in (curses.KEY_UP, ord("k")):
+            self.table_idx = max(0, self.table_idx - 1)
+        elif key in (curses.KEY_DOWN, ord("j")):
+            self.table_idx = min(max(0, len(items) - 1), self.table_idx + 1)
+        elif key == ord("/"):
+            self._open_prompt("Buscar no histórico (destinatário, assunto, conta)", self.history_search,
+                              self._set_history_search)
+        elif key in (curses.KEY_F7, ord("r")):
+            self._invalidate()
+            self._set_status("Histórico atualizado.")
+        elif ord("1") <= key <= ord("5"):
+            self.switch_tab_guarded(TABS[key - ord("1")][0])
+        return True
+
+    def _set_history_search(self, text):
+        self.history_search = "" if text == "-" else text
+        self.table_idx = 0
+        self._set_status(f"{len(self.history_items())} envio(s) encontrados." if self.history_search else "Busca limpa.")
+
+    # ------------------------------------------------------------------
+    # laço principal
+    # ------------------------------------------------------------------
+    def _init_curses(self, stdscr):
         try:
             curses.curs_set(1)
         except curses.error:
             pass
+        self.color = False
         if curses.has_colors():
-            curses.start_color()
-            curses.use_default_colors()
-            curses.init_pair(1, curses.COLOR_CYAN, -1)
-            curses.init_pair(3, curses.COLOR_YELLOW, -1)
-            curses.init_pair(4, curses.COLOR_GREEN, -1)
-            curses.init_pair(5, curses.COLOR_RED, -1)
+            try:
+                curses.start_color()
+                curses.use_default_colors()
+                curses.init_pair(1, curses.COLOR_CYAN, -1)
+                curses.init_pair(2, curses.COLOR_BLUE, -1)
+                curses.init_pair(3, curses.COLOR_BLACK, curses.COLOR_CYAN)
+                curses.init_pair(4, curses.COLOR_GREEN, -1)
+                curses.init_pair(5, curses.COLOR_RED, -1)
+                curses.init_pair(6, curses.COLOR_YELLOW, -1)
+                curses.init_pair(7, curses.COLOR_BLUE, -1)
+                curses.init_pair(8, curses.COLOR_WHITE, curses.COLOR_BLUE)
+                self.color = True
+            except curses.error:
+                self.color = False
         try:
             curses.mousemask(curses.ALL_MOUSE_EVENTS | curses.REPORT_MOUSE_POSITION)
         except curses.error:
             pass
         stdscr.keypad(True)
-        stdscr.timeout(120)
+        # getch bloqueante: no modo timeout() o ncurses devolve o ESC das setas
+        # sozinho (ESC, "[", "B"). A espera é feita com select() no laço.
+        stdscr.timeout(-1)
+        try:
+            curses.set_escdelay(25)  # Esc sozinho responde rápido
+        except (AttributeError, curses.error):
+            pass
 
+    def run(self, stdscr):
+        self._init_curses(stdscr)
         running = True
+        tick = 0
         while running:
             self._poll_thread_result()
-            stdscr.erase()
+            if tick % 8 == 0:  # ~1,2 s
+                self.reload_store_if_needed()
             self.draw(stdscr)
-            stdscr.refresh()
+            try:
+                ready, _, _ = select.select([sys.stdin], [], [], 0.15)
+            except (OSError, ValueError):
+                ready = [sys.stdin]
+            if not ready:
+                tick += 1
+                continue
             try:
                 key = stdscr.getch()
             except curses.error:
                 continue
+            tick += 1
             if key == -1:
                 continue
-
-            if self.input_prompt:
-                self._handle_input_prompt(key)
+            if key == curses.KEY_RESIZE:
                 continue
-            if self.confirm_delete and key == 27:
-                self.confirm_delete = False
-                self._set_status("Exclusão cancelada.")
-                continue
-            if self.confirm_purge and key == 27:
-                self.confirm_purge = False
-                self._set_status("Limpeza da fila cancelada.")
-                continue
-
-            if key == curses.KEY_MOUSE:
-                running = self._handle_mouse(stdscr)
-                continue
-            if key in BUTTON_KEYS:
-                running = self._press_button(BUTTON_KEYS[key])
-                continue
-            if key == 27:  # Esc
-                if self.focus == 1:
-                    self.focus = 0
-                elif self.focus == 2:
-                    self.focus = 1
-                else:
-                    running = False
-                continue
-            if key == 9 or key == curses.KEY_BTAB:  # Tab / Shift-Tab
-                step = 1 if key == 9 else -1
-                self.focus = (self.focus + step) % 3
-                continue
-
-            if self.focus == 0:  # lista
-                if key in (curses.KEY_UP, curses.KEY_DOWN) and self.store.accounts:
-                    delta = -1 if key == curses.KEY_UP else 1
-                    self.selected = max(0, min(len(self.store.accounts) - 1, self.selected + delta))
-                    self._load_selected()
-                elif key in (10, 13, curses.KEY_ENTER, curses.KEY_RIGHT):
-                    self.focus = 1
-            elif self.focus == 1:  # campos
-                if key == curses.KEY_UP:
-                    self._move_field(-1)
-                elif key == curses.KEY_DOWN:
-                    self._move_field(1)
-                elif key == curses.KEY_LEFT:
-                    _k, _l, kind = FIELDS[self.field_idx]
-                    if kind in ("text", "int", "secret"):
-                        self.cursor = max(0, self.cursor - 1)
-                    else:
-                        self._adjust_choice(-1)
-                elif key == curses.KEY_RIGHT:
-                    _k, _l, kind = FIELDS[self.field_idx]
-                    if kind in ("text", "int", "secret"):
-                        self.cursor = min(len(str(self.editing.get(_k) or "")), self.cursor + 1)
-                    else:
-                        self._adjust_choice(1)
-                elif key in (curses.KEY_BACKSPACE, 127, 8):
-                    self._backspace()
-                elif key == curses.KEY_DC:
-                    k2, _l2, kind2 = FIELDS[self.field_idx]
-                    if kind2 in ("text", "int", "secret"):
-                        text = str(self.editing.get(k2) or "")
-                        text = text[: self.cursor] + text[self.cursor + 1:]
-                        self.editing[k2] = int(text) if kind2 == "int" and text.isdigit() else text
-                elif key in (10, 13, curses.KEY_ENTER, ord(" ")):
-                    _k, _l, kind = FIELDS[self.field_idx]
-                    if kind in ("choice", "bool"):
-                        self._adjust_choice(1)
-                    elif key in (10, 13, curses.KEY_ENTER):
-                        self._move_field(1)
-                    elif kind in ("text", "int", "secret"):
-                        self._type_char(" ")
-                elif 32 <= key < 0x110000:
-                    self._type_char(chr(key))
-            elif self.focus == 2:  # botões (Enter/Espaço acionam o primeiro? use Tab+F2..F7 ou mouse)
-                if key in (10, 13, curses.KEY_ENTER, ord(" ")):
-                    running = self._press_button("Salvar")
-                elif key == curses.KEY_LEFT:
-                    self.focus = 1
-                elif key == curses.KEY_RIGHT:
-                    self.focus = 0
+            running = self.handle_key(key)
         return running
 
 

@@ -94,8 +94,9 @@ sudo -u emailrelay env EMAIL_RELAY_CONFIG=/etc/email-relay/config.json \
   /opt/email-relay/.venv/bin/python /opt/email-relay/main.py purge --dead --new --yes
 ```
 
-Na tela de configuração, **F9** faz o flush e **F10** limpa `dead/` + `new/`
-(pressionar duas vezes confirma).
+Na tela de configuração (aba **3 Fila**), **F6** faz o flush, **F7** tenta de novo a
+mensagem selecionada, **F8** apaga a mensagem selecionada e **F9** limpa
+`dead/` + `new/` — cada uma pede confirmação antes de apagar.
 
 > **Cuidado com o `purge`:** ele apaga as mensagens sem entrega. O padrão
 > (só `dead/`) é o seguro; `--new` apaga também pendentes que ainda seriam

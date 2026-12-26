@@ -91,9 +91,9 @@ lê texto puro legado, mas o correto é criptografado).
 2. Na tela, crie a conta: provedor *Microsoft 365*, autenticação *oauth2*,
    usuário = e-mail da caixa, Tenant = `common` (ou o domínio do tenant),
    Client ID (e Secret, se houver).
-3. Pressione **Obter token** (F7): a tela mostra um código de ativação. Abra
+3. Pressione **Obter token** (F11): a tela mostra um código de ativação. Abra
    `https://microsoft.com/devicelogin`, informe o código e autorize com a
-   conta da caixa. O refresh token é preenchido — pressione **Salvar** (F2).
+   conta da caixa. O refresh token é preenchido — pressione **Salvar** (F7).
    Alternativa: preencher o `.txt` e importar (seção 03).
 
 ### Google / OAuth2 (passo a passo)
@@ -103,9 +103,9 @@ lê texto puro legado, mas o correto é criptografado).
    `http://localhost:53682/` como URI de redirecionamento autorizado.
 2. Na tela: provedor *Google*, autenticação *oauth2*, usuário = e-mail,
    Client ID e Client Secret.
-3. **Obter token** (F7): abra a URL exibida, autorize, copie o parâmetro
+3. **Obter token** (F11): abra a URL exibida, autorize, copie o parâmetro
    `code` da URL final (o navegador tentará abrir `localhost:53682` — página
-   vazia é normal) e cole na tela. Salve com F2. Alternativa: `.txt` (seção 03).
+   vazia é normal) e cole na tela. Salve com F7. Alternativa: `.txt` (seção 03).
 
 ## Seleção de conta por mensagem
 
