@@ -22,7 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-SCENARIOS = ("sem-padrao", "vazio", "com-padrao", "login")
+SCENARIOS = ("sem-padrao", "vazio", "com-padrao", "login", "somente-leitura")
 LANGUAGES = ("pt-BR", "en", "es", "zh-Hans")
 # rotulo do campo de destino do teste em cada idioma (locales/<idioma>.json)
 DESTINO = {"pt-BR": "Enviar teste para", "en": "Send test to",
@@ -65,7 +65,7 @@ def _run_scenario(name: str, language: str = "pt-BR") -> int:
     elif name == "com-padrao":
         add(name="Segunda", username="segunda@empresa.com.br", is_default=False)
         add(name="Padrao", username="padrao@empresa.com.br", is_default=True)
-    elif name in ("vazio", "login"):
+    elif name in ("vazio", "login", "somente-leitura"):
         pass
     else:
         print(f"cenario desconhecido: {name}")
@@ -74,6 +74,49 @@ def _run_scenario(name: str, language: str = "pt-BR") -> int:
     from streamlit.testing.v1 import AppTest
 
     at = AppTest.from_file(str(HERE / "webui.py"), default_timeout=60)
+    if name == "somente-leitura":
+        # Servico com ProtectSystem=strict sem ReadWritePaths: o /etc fica
+        # somente leitura (EROFS). Trocar o idioma nao pode dar traceback;
+        # vale so nesta tela e um aviso explica como gravar de vez.
+        import errno
+
+        import config as _config
+
+        def _readonly(*_a, **_kw):
+            raise OSError(errno.EROFS, "Read-only file system")
+
+        _config.atomic_write = _readonly
+        at.run(timeout=60)
+        if at.exception:
+            print(f"[somente-leitura] EXCECAO na tela de login: {[e.value for e in at.exception]}")
+            return 1
+        picker = [s for s in at.selectbox if s.label == "Idioma"]
+        if not picker:
+            print(f"[somente-leitura] seletor de idioma ausente: {[s.label for s in at.selectbox]!r}")
+            return 1
+        picker[0].select("en").run(timeout=60)
+        if at.exception:
+            print(f"[somente-leitura] EXCECAO ao trocar o idioma: {[e.value for e in at.exception]}")
+            return 1
+        if not any(t.label == "Admin password" for t in at.text_input):
+            print(f"[somente-leitura] idioma nao trocou na sessao: {[t.label for t in at.text_input]!r}")
+            return 1
+        # o aviso já sai no idioma novo (en)
+        if not any("read-only" in w.value or "somente leitura" in w.value for w in at.warning):
+            print(f"[somente-leitura] aviso de somente leitura ausente: {[w.value for w in at.warning]!r}")
+            return 1
+        senha = [t for t in at.text_input if t.label == "Admin password"]
+        senha[0].set_value("senha-de-teste")
+        at.button[0].click().run(timeout=60)
+        if at.exception:
+            print(f"[somente-leitura] EXCECAO ao entrar: {[e.value for e in at.exception]}")
+            return 1
+        tabs = [t.label for t in at.tabs]
+        if "Languages" not in tabs:
+            print(f"[somente-leitura] nao entrou (abas: {tabs!r})")
+            return 1
+        print("[ok] cenario 'somente-leitura': troca de idioma sem traceback e com aviso")
+        return 0
     if name == "login":
         # sem sessao: a tela de login (seletor de idioma + senha) tem que abrir,
         # trocar de idioma e deixar entrar com a senha

@@ -13,6 +13,7 @@ as traduções (padrão do programa + ajustes em <config>/locales/).
 from __future__ import annotations
 
 import ipaddress
+import errno
 import json
 import subprocess
 import sys
@@ -33,7 +34,7 @@ from config import (  # noqa: E402
     WEB_THEMES,
     MIN_PASSWORD_LENGTH, password_needs_rehash, spool_dir_for, validate_account, verify_password,
 )
-from i18n import LANGUAGES, SOURCE_LOCALE, placeholders, translator_for  # noqa: E402
+from i18n import LANGUAGES, SOURCE_LOCALE, normalize_locale, placeholders, translator_for  # noqa: E402
 from login_guard import LoginGuard, human_wait  # noqa: E402
 from relay import Spool  # noqa: E402
 
@@ -58,18 +59,65 @@ store = get_store()
 store.reload_if_changed()
 
 T = translator_for(store.path, store.data)
+# Sem permissão de gravar o config (ex.: serviço com ProtectSystem=strict sem
+# ReadWritePaths), o idioma escolhido vale só para esta tela, sem derrubar nada.
+_session_lang = st.session_state.get("lang-session")
+if _session_lang and _session_lang != normalize_locale(store.data.get("language")):
+    T = translator_for(store.path, {**store.data, "language": _session_lang})
 _ = T.tr  # tradutor do idioma atual
+
+# EROFS (sistema de arquivos somente leitura), EACCES/EPERM (sem permissão)
+READONLY_ERRNOS = {errno.EROFS, errno.EACCES, errno.EPERM}
+
+
+def is_readonly(exc: OSError) -> bool:
+    return exc.errno in READONLY_ERRNOS
+
+
+def readonly_text() -> str:
+    """Explicação para gravação bloqueada pelo sistema de arquivos."""
+    return _("O servidor não deixa a tela gravar em {path} (somente leitura). "
+             "Se a tela roda como serviço, atualize a unit: cd /opt/email-relay && sudo git pull && sudo ./install.sh",
+             path=str(Path(store.path).resolve().parent))
+
+
+def persist(write) -> bool:
+    """Executa uma gravação no config; sem permissão, avisa e recarrega a tela."""
+    try:
+        write()
+        return True
+    except OSError as exc:
+        if not is_readonly(exc):
+            raise
+        st.session_state["notice"] = (readonly_text(), "⚠️")
+        st.rerun()
+        return False
+
+
+def save_settings(**kwargs) -> bool:
+    """store.update_settings sem traceback quando o config está somente leitura."""
+    return persist(lambda: store.update_settings(**kwargs))
 
 
 def language_picker(container, key: str = "ui-language") -> None:
     """Seletor de idioma (troca na hora, sem reiniciar o serviço)."""
+    if st.session_state.pop("lang-not-saved", None):
+        st.warning(_("Idioma trocado só nesta tela: {why} Para valer de vez: sudo email-relay language {code}",
+                     why=readonly_text(), code=T.locale))
     current = T.locale
     choice = container.selectbox(_("Idioma"), list(LANGUAGES), list(LANGUAGES).index(current),
                                  format_func=lambda code: LANGUAGES[code], key=key,
                                  label_visibility="collapsed",
                                  help=_("Idioma da tela web e da tela em modo texto (relay ui)"))
     if choice != current:
-        store.update_settings(language=choice)
+        try:
+            store.update_settings(language=choice)
+            st.session_state.pop("lang-session", None)
+        except OSError as exc:
+            if not is_readonly(exc):
+                raise
+            st.session_state["lang-session"] = choice
+            st.session_state["lang-not-saved"] = True
         st.rerun()
 
 
@@ -180,7 +228,7 @@ if st.session_state.get("auth") != stored_hash:
                     if password_needs_rehash(stored_hash):
                         # hash legado (1.4) é regravado mais forte no 1º login
                         stored_hash = hash_password(typed)
-                        store.update_settings(web_password=stored_hash)
+                        save_settings(web_password=stored_hash)
                     st.session_state.pop("expired", None)
                     st.session_state.update(auth=stored_hash, last_seen=time.time())
                     st.rerun()
@@ -202,8 +250,8 @@ def confirm(question: str, action: str, label: str) -> None:
     st.write(question)
     if st.button(label, type="primary", width="stretch"):
         if action == "delete-account":
-            store.delete_account(st.session_state.pop("selected"))
-            done(_("Conta excluída"))
+            if persist(lambda: store.delete_account(st.session_state.pop("selected"))):
+                done(_("Conta excluída"))
         elif action == "purge-dead":
             done(_("{count} mensagem(ns) apagada(s)", count=spool().purge(("dead",))))
         elif action == "purge-all":
@@ -453,11 +501,13 @@ def accounts_tab() -> None:
             if not final["username"]:
                 st.error(_("Informe o e-mail da caixa."))
                 return
-            store.persist_account(final)
-            st.session_state.pop("selected")
-            st.session_state["pending-select"] = final["id"]
-            st.session_state["form-version"] = st.session_state.get("form-version", 0) + 1
-            done(_("Conta salva"))
+            def keep_selection():
+                store.persist_account(final)
+                st.session_state.pop("selected")
+                st.session_state["pending-select"] = final["id"]
+                st.session_state["form-version"] = st.session_state.get("form-version", 0) + 1
+            if persist(keep_selection):
+                done(_("Conta salva"))
         if test and "@" not in to:
             st.error(_("Informe um e-mail de destino válido."))
             return
@@ -498,9 +548,9 @@ def connect_tab() -> None:
                         if not answer or not answer.get("refresh_token"):
                             st.warning(_("Ainda sem autorização. Conclua no navegador e clique de novo."))
                         else:
-                            save_token(account_id, answer["refresh_token"])
-                            st.session_state.pop("device")
-                            done(_("Conta Microsoft 365 autorizada"))
+                            if persist(lambda: save_token(account_id, answer["refresh_token"])):
+                                st.session_state.pop("device")
+                                done(_("Conta Microsoft 365 autorizada"))
             else:
                 st.link_button(_("1. Autorizar no Google"), google_auth_url(acc["client_id"], GOOGLE_REDIRECT))
                 st.caption(_("O navegador abrirá um endereço localhost que não carrega. Copie o endereço inteiro."))
@@ -511,8 +561,8 @@ def connect_tab() -> None:
                     code = parse_qs(urlparse(pasted).query).get("code", [pasted])[0]
                     answer = google_exchange_code(acc["client_id"], acc.get("client_secret"), code, GOOGLE_REDIRECT)
                     if answer.get("refresh_token"):
-                        save_token(account_id, answer["refresh_token"])
-                        done(_("Conta Google autorizada"))
+                        if persist(lambda: save_token(account_id, answer["refresh_token"])):
+                            done(_("Conta Google autorizada"))
                     st.error(_("O Google não devolveu refresh token. Revogue o acesso do app e tente de novo."))
         except Exception as exc:  # noqa: BLE001
             st.error(str(exc))
@@ -527,13 +577,15 @@ def connect_tab() -> None:
         except ValueError as exc:
             st.error(_("Arquivo inválido: {error}", error=exc))
             return
-        with store.transaction():
-            for old in store.accounts:
-                if (old.get("provider"), (old.get("username") or "").lower()) == (acc["provider"], acc["username"].lower()):
-                    acc["id"] = old["id"]
-            store.persist_account(acc)
-        st.session_state["imports"] = st.session_state.get("imports", 0) + 1
-        done(_("Conta importada. Valide em Contas e apague o arquivo .txt."))
+        def import_account():
+            with store.transaction():
+                for old in store.accounts:
+                    if (old.get("provider"), (old.get("username") or "").lower()) == (acc["provider"], acc["username"].lower()):
+                        acc["id"] = old["id"]
+                store.persist_account(acc)
+        if persist(import_account):
+            st.session_state["imports"] = st.session_state.get("imports", 0) + 1
+            done(_("Conta importada. Valide em Contas e apague o arquivo .txt."))
 
 
 def history_tab() -> None:
@@ -563,7 +615,7 @@ def settings_tab() -> None:
     minutes = st.selectbox(_("Sair após ficar sem usar a tela por"), IDLE_CHOICES, IDLE_CHOICES.index(current),
                            format_func=lambda m: _("{minutes} minutos", minutes=m), key="idle-minutes")
     if minutes != current:
-        store.update_settings(web_idle_minutes=minutes)
+        save_settings(web_idle_minutes=minutes)
         done(_("Logout após {minutes} minutos sem uso", minutes=minutes))
 
     with st.form("settings"):
@@ -598,7 +650,7 @@ def settings_tab() -> None:
         else:
             restart_web = (web_host != normalize_listen_host(data.get("web_listen_host", "0.0.0.0"))
                            or theme != current_theme)
-            store.update_settings(listen_host=smtp_host, web_listen_host=web_host, allowed_networks=nets,
+            save_settings(listen_host=smtp_host, web_listen_host=web_host, allowed_networks=nets,
                                   rate_limit_per_minute=int(rate), workers=int(workers),
                                   admin_address=admin.strip(), failover=failover, web_theme=theme)
             ok, out = systemctl("restart", SMTP_UNIT)
@@ -632,7 +684,7 @@ def settings_tab() -> None:
                        n=MIN_PASSWORD_LENGTH))
         else:
             hashed = hash_password(new)
-            store.update_settings(web_password=hashed)
+            save_settings(web_password=hashed)
             st.session_state["auth"] = hashed
             done(_("Senha trocada"))
 
@@ -696,14 +748,15 @@ def i18n_tab() -> None:
     c1, c2, c3 = st.columns([1, 1, 2])
     if c1.button(_("Salvar traduções"), type="primary", width="stretch",
                  disabled=not changes or bool(conflicts)):
-        count = editor.save_changes(changes)
-        done(_("{count} tradução(ões) salva(s) em {language}", count=count, language=LANGUAGES[target]))
+        if persist(lambda: editor.save_changes(changes)):
+            done(_("{count} tradução(ões) salva(s) em {language}", count=len(changes), language=LANGUAGES[target]))
     if conflicts:
         c3.error(_("Mantenha os campos entre {chaves} iguais aos do original: {items}",
                    chaves="{}", items=", ".join(sorted(conflicts))[:300]))
     if c2.button(_("Restaurar padrão"), width="stretch", disabled=not editor.user_values()):
-        editor.save_changes({}, removed=list(editor.user_values()))
-        done(_("Traduções padrão de {language} restauradas", language=LANGUAGES[target]))
+        removed = list(editor.user_values())
+        if persist(lambda: editor.save_changes({}, removed=removed)):
+            done(_("Traduções padrão de {language} restauradas", language=LANGUAGES[target]))
     catalog = {source: (editor.get(source) or source) for source in editor.sources()}
     d1, d2 = st.columns(2)
     d1.download_button(_("Baixar .json"), json.dumps(catalog, ensure_ascii=False, indent=2),
@@ -723,9 +776,9 @@ def i18n_tab() -> None:
                 bad = [k for k, v in applied.items() if placeholders(v) != placeholders(k)]
                 if st.session_state.get("i18n-confirm") == target:
                     st.session_state.pop("i18n-confirm", None)
-                    editor.save_changes(applied)
-                    done(_("{count} tradução(ões) salva(s) em {language}", count=len(applied),
-                           language=LANGUAGES[target]))
+                    if persist(lambda: editor.save_changes(applied)):
+                        done(_("{count} tradução(ões) salva(s) em {language}", count=len(applied),
+                               language=LANGUAGES[target]))
                 else:
                     st.session_state["i18n-confirm"] = target
                     st.warning(_("{count} frases encontradas; {ignored} fora da lista e {bad} com campos "

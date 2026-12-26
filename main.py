@@ -24,6 +24,7 @@ Padrão: ~/.config/email-relay/config.json
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import logging
 import sys
@@ -335,7 +336,14 @@ def cmd_language(args):
               str(Path(store.path).resolve().parent / "locales"))
         return 0
     code = normalize_locale(args.code)
-    store.update_settings(language=code)
+    try:
+        store.update_settings(language=code)
+    except OSError as exc:
+        if exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+            raise
+        print(f"Sem permissão para gravar {store.path} ({exc.strerror}). "
+              "Rode como root (sudo) ou verifique o sistema de arquivos.", file=sys.stderr)
+        return 1
     print(f"Idioma definido: {code} ({LANGUAGES[code]}). A tela web aplica na próxima interação; a TUI, na próxima abertura.")
     return 0
 

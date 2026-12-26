@@ -300,5 +300,24 @@ class WebThemeTests(unittest.TestCase):
         self.assertNotIn("--theme.backgroundColor", light)
 
 
+class ServiceUnitTests(unittest.TestCase):
+    """Protecao contra a tela web ficar sem gravar o /etc (erro EROFS)."""
+
+    def test_web_unit_allows_config_writes(self):
+        # ProtectSystem=strict sem ReadWritePaths deixa /etc somente leitura:
+        # trocar o idioma, salvar conta ou senha pela web quebrava (1.7.0).
+        for unit in ("email-relay-web.service", "email-relay.service"):
+            text = (HERE / unit).read_text(encoding="utf-8")
+            self.assertIn("ProtectSystem=strict", text, unit)
+            self.assertIn("ReadWritePaths=/etc/email-relay", text, unit)
+
+    def test_install_sh_web_unit_allows_config_writes(self):
+        text = (HERE / "install.sh").read_text(encoding="utf-8")
+        start = text.index('cat > "${WEB_UNIT_PATH}"')
+        heredoc = text[start:text.index("\nEOF\n", start)]
+        self.assertIn("ProtectSystem=strict", heredoc)
+        self.assertIn("ReadWritePaths=${CONFIG_DIR}", heredoc)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -419,7 +419,10 @@ Restart=on-failure
 RestartSec=3
 # Endurecimento da tela. NoNewPrivileges NAO entra: a aba Rede usa o sudoers
 # restrito (restart/stop/start dos dois servicos) instalado por este script.
+# ReadWritePaths: sem ele, ProtectSystem=strict deixa /etc somente leitura e
+# a tela nao grava config, idioma, senha, contas nem traducoes (erro EROFS).
 ProtectSystem=strict
+ReadWritePaths=${CONFIG_DIR} -${DROP_DIR}
 ProtectHome=true
 PrivateTmp=true
 UMask=0077

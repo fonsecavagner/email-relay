@@ -60,7 +60,7 @@ from config import (
     validate_account,
 )
 
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 GOOGLE_REDIRECT = "http://localhost:53682/"
 MIN_H, MIN_W = 20, 72
 _translator = None
