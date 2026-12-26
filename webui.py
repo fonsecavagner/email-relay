@@ -24,9 +24,11 @@ from config import (  # noqa: E402
     IDLE_CHOICES, OAUTH_TXT_TEMPLATE, PRESETS, idle_minutes, session_expired, PROVIDER_ORDER, PROVIDER_SHORT, ConfigStore,
     account_from, account_problems, google_auth_url, google_exchange_code,
     hash_password, local_ipv4_addresses, merge_secrets, microsoft_device_check,
-    microsoft_device_start, new_account, normalize_listen_host, parse_oauth2_txt,
-    spool_dir_for, validate_account, verify_password,
+    microsoft_device_start, new_account, normalize_listen_host, normalize_web_theme, parse_oauth2_txt,
+    WEB_THEMES,
+    MIN_PASSWORD_LENGTH, password_needs_rehash, spool_dir_for, validate_account, verify_password,
 )
+from login_guard import LoginGuard, human_wait  # noqa: E402
 from relay import Spool  # noqa: E402
 
 GOOGLE_REDIRECT = "http://localhost:53682/"
@@ -43,8 +45,8 @@ def get_store() -> ConfigStore:
 
 
 @st.cache_resource
-def login_failures() -> list:
-    return []
+def login_guard() -> LoginGuard:
+    return LoginGuard()
 
 
 store = get_store()
@@ -90,6 +92,20 @@ def service_state(unit: str) -> str:
 # ---------------------------------------------------------------------------
 # Login
 # ---------------------------------------------------------------------------
+def client_key() -> str:
+    """Origem do navegador (IP), para a proteção contra força bruta."""
+    ctx = getattr(st, "context", None)
+    ip = str(getattr(ctx, "ip_address", "") or "")
+    if not ip and ctx is not None:
+        headers = getattr(ctx, "headers", None) or {}
+        try:
+            forwarded = headers.get("X-Forwarded-For") or ""
+        except Exception:  # noqa: BLE001
+            forwarded = ""
+        ip = str(forwarded).split(",")[0].strip()
+    return ip or "desconhecido"
+
+
 stored_hash = store.data.get("web_password", "")
 if not stored_hash:
     st.title("✉️ Email Relay")
@@ -125,18 +141,27 @@ if st.session_state.get("auth") != stored_hash:
             typed = st.text_input("Senha de administração", type="password")
             entered = st.form_submit_button("Entrar", type="primary", width="stretch")
         if entered:
-            failures = login_failures()
-            failures[:] = [t for t in failures if time.time() - t < 300]
-            if len(failures) >= 5:
-                st.error("Muitas tentativas. Aguarde 5 minutos.")
-            elif verify_password(typed, stored_hash):
-                st.session_state.pop("expired", None)
-                st.session_state.update(auth=stored_hash, last_seen=time.time())
-                st.rerun()
+            guard, origin = login_guard(), client_key()
+            wait = guard.delay_for(origin)
+            if wait > 0:
+                # Espera exponencial por origem (o resto da rede não é afetado).
+                time.sleep(min(wait, 5.0))
+                st.error(f"Muitas tentativas desta origem. Aguarde {human_wait(wait)}.")
             else:
-                failures.append(time.time())
-                time.sleep(1)
-                st.error("Senha incorreta.")
+                # verify_password sempre roda o scrypt completo (tempo uniforme)
+                if verify_password(typed, stored_hash):
+                    guard.record_success(origin)
+                    if password_needs_rehash(stored_hash):
+                        # hash legado (1.4) é regravado mais forte no 1º login
+                        stored_hash = hash_password(typed)
+                        store.update_settings(web_password=stored_hash)
+                    st.session_state.pop("expired", None)
+                    st.session_state.update(auth=stored_hash, last_seen=time.time())
+                    st.rerun()
+                else:
+                    guard.record_failure(origin)
+                    time.sleep(0.5)
+                    st.error("Senha incorreta.")
         st.caption("Esqueceu? No servidor: `sudo email-relay web password`")
     st.stop()
 
@@ -361,6 +386,12 @@ def accounts_tab() -> None:
             edited["timeout"] = int(d.number_input("Tempo limite (s)", 5, 120, int(base.get("timeout") or 20),
                                                    key=f"timeout-{k}"))
             edited["verify_tls"] = st.checkbox("Verificar certificado TLS", base.get("verify_tls", True), key=f"tls-{k}")
+            if not edited["verify_tls"] and edited["security"] != "none":
+                st.warning("Sem verificar o certificado, um intermediário pode se passar pelo servidor "
+                           "e ler a senha. Use só para teste.")
+        if edited["security"] == "none" and edited["host"] and not edited["host"].lower().startswith(
+                ("127.", "localhost", "::1", "[::1]")):
+            st.warning("Envio sem criptografia para um servidor externo expõe a senha na rede. Prefira STARTTLS.")
         edited["enabled"] = a.checkbox("Conta ativa", base.get("enabled", True), key=f"on-{k}")
         edited["is_default"] = b.checkbox("Conta padrão", base.get("is_default", False), key=f"def-{k}")
 
@@ -497,6 +528,11 @@ def settings_tab() -> None:
         done(f"Logout após {minutes} minutos sem uso")
 
     with st.form("settings"):
+        st.subheader("Aparência")
+        current_theme = normalize_web_theme(data.get("web_theme", "dark"))
+        theme = st.selectbox("Tema desta tela", list(WEB_THEMES), list(WEB_THEMES).index(current_theme),
+                             format_func=WEB_THEMES.get, key="web-theme",
+                             help="A mudança vale ao salvar (reinício rápido do serviço web).")
         st.subheader("Rede")
         a, b = st.columns(2)
         smtp_host = scope(a, "Quem acessa o SMTP (porta 25)", "listen_host")
@@ -519,10 +555,11 @@ def settings_tab() -> None:
         except ValueError as exc:
             st.error(f"Rede inválida: {exc}")
         else:
-            restart_web = web_host != normalize_listen_host(data.get("web_listen_host", "0.0.0.0"))
+            restart_web = (web_host != normalize_listen_host(data.get("web_listen_host", "0.0.0.0"))
+                           or theme != current_theme)
             store.update_settings(listen_host=smtp_host, web_listen_host=web_host, allowed_networks=nets,
                                   rate_limit_per_minute=int(rate), workers=int(workers),
-                                  admin_address=admin.strip(), failover=failover)
+                                  admin_address=admin.strip(), failover=failover, web_theme=theme)
             ok, out = systemctl("restart", SMTP_UNIT)
             if ok and restart_web:
                 ok, out = systemctl("restart", "--no-block", WEB_UNIT)
@@ -542,14 +579,14 @@ def settings_tab() -> None:
     with st.form("password", clear_on_submit=True):
         st.subheader("Senha desta tela")
         old = st.text_input("Senha atual", type="password")
-        new = st.text_input("Nova senha (mínimo 8 caracteres)", type="password")
+        new = st.text_input(f"Nova senha (mínimo {MIN_PASSWORD_LENGTH} caracteres)", type="password")
         again = st.text_input("Repita a nova senha", type="password")
         change = st.form_submit_button("Trocar senha")
     if change:
         if not verify_password(old, data.get("web_password", "")):
             st.error("A senha atual não confere.")
-        elif new != again or len(new) < 8:
-            st.error("A nova senha precisa ter 8 caracteres e ser igual nos dois campos.")
+        elif new != again or len(new) < MIN_PASSWORD_LENGTH:
+            st.error(f"A nova senha precisa ter {MIN_PASSWORD_LENGTH} caracteres e ser igual nos dois campos.")
         else:
             hashed = hash_password(new)
             store.update_settings(web_password=hashed)

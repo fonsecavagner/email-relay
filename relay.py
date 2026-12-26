@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import re
+import signal
 import smtplib
 import socket
 import socketserver
@@ -36,6 +37,8 @@ from config import (ConfigStore, OAuthError, account_from, account_problems, ato
 log = logging.getLogger("email-relay")
 
 BACKOFF_SECONDS = [30, 120, 600, 1800, 3600, 7200, 14400]
+WORKER_ERROR_BACKOFF_MAX = 30   # s: espera quando o worker erra seguido
+SHUTDOWN_GRACE_SECONDS = 30     # s: espera o envio em andamento ao desligar
 ADDR_RE = re.compile(r"<([^>]*)>")
 HISTORY_KEEP = 500
 
@@ -455,13 +458,19 @@ class Worker(threading.Thread):
 
     def run(self):
         log.info("%s iniciado", self.name)
+        errors = 0
         while not self._stop_event.is_set():
             try:
                 self._cycle()
             except Exception:
-                log.exception("Erro inesperado no worker")
+                errors += 1
+                log.exception("Erro inesperado no worker (seguidos: %d)", errors)
+            else:
+                errors = 0
             self.conns.close(idle_only=True)
-            self._stop_event.wait(1)
+            # Spool com problema (disco cheio, permissao): nao gira em fio
+            # quente enchendo o journal; a espera cresce ate 30 s.
+            self._stop_event.wait(1 if errors == 0 else min(2 ** errors, WORKER_ERROR_BACKOFF_MAX))
         self.conns.close()
 
     def _cycle(self):
@@ -691,12 +700,14 @@ class _Handler(socketserver.StreamRequestHandler):
 class RelayTCPServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 128   # fila de conexoes pendentes do listen()
 
     def __init__(self, address, store: ConfigStore, spool: Spool):
         self.store, self.spool = store, spool
         self.max_bytes = int(store.data.get("max_message_size_mb", 25)) * 1024 * 1024
         self.slots = threading.BoundedSemaphore(int(store.data.get("max_connections", 50)))
         self._rate, self._rate_lock = {}, threading.Lock()
+        self._rate_pruned = 0.0
         super().__init__(address, _Handler)
 
     def within_rate(self, ip: str) -> bool:
@@ -704,7 +715,13 @@ class RelayTCPServer(socketserver.ThreadingTCPServer):
         if not limit or ip.startswith("127.") or ip == "::1":
             return True
         with self._rate_lock:
-            seen, now = self._rate.setdefault(ip, deque()), time.time()
+            now = time.time()
+            if now - self._rate_pruned > 60:
+                # IPs sem uso ha mais de um minuto nao ficam acumulando na memoria
+                for stale in [k for k, q in self._rate.items() if not q or now - q[-1] > 60]:
+                    del self._rate[stale]
+                self._rate_pruned = now
+            seen = self._rate.setdefault(ip, deque())
             while seen and now - seen[0] > 60:
                 seen.popleft()
             if len(seen) >= limit:
@@ -734,10 +751,6 @@ def serve(store: ConfigStore, flush_event=None):
     recovered = spool.recover()
     if recovered:
         log.info("Recuperadas %d mensagens interrompidas", recovered)
-    workers = [Worker(store, spool, flush_event, n + 1)
-               for n in range(max(1, min(int(store.data.get("workers", 2)), 8)))]
-    for worker in workers:
-        worker.start()
 
     host = normalize_listen_host(store.data.get("listen_host", "0.0.0.0"))
     port = int(store.data.get("listen_port", 25))
@@ -746,14 +759,39 @@ def serve(store: ConfigStore, flush_event=None):
     except OSError as exc:
         log.error("Não foi possível escutar em %s:%s: %s", host, port, exc)
         raise SystemExit(1)
+
+    # Workers so depois da porta aberta: se o bind falhar, nada fica rodando.
+    workers = [Worker(store, spool, flush_event, n + 1)
+               for n in range(max(1, min(int(store.data.get("workers", 2)), 8)))]
+    for worker in workers:
+        worker.start()
     log.info("Escutando em %s:%d (redes permitidas: %s)", host, port,
              ", ".join(store.data.get("allowed_networks", [])))
+
+    previous_handlers = {}
+
+    def _stop(signum, _frame):
+        # systemctl stop/restart manda SIGTERM. shutdown() so pode ser chamado
+        # de outra thread, entao ele roda em uma thread auxiliar.
+        log.info("Sinal %s recebido; encerrando...", signal.Signals(signum).name)
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    if threading.current_thread() is threading.main_thread():
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            previous_handlers[sig] = signal.signal(sig, _stop)
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
-        log.info("Encerrando...")
+        pass
     finally:
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
         for worker in workers:
             worker.stop()
-        server.shutdown()
+        # Espera o envio em andamento terminar (o que sobrar em cur/ volta
+        # para new/ na proxima inicializacao; nada se perde).
+        deadline = time.monotonic() + SHUTDOWN_GRACE_SECONDS
+        for worker in workers:
+            worker.join(timeout=max(0.1, deadline - time.monotonic()))
         server.server_close()
+        log.info("Servidor encerrado.")

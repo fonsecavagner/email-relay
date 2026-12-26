@@ -4,6 +4,56 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.5.0] - 2026-12-26
+
+### Interface
+- **Tema escuro na interface web**: a tela sobe escura por padrão
+  (`web_theme: "dark"` no config). Em **Configurações → Aparência → Tema desta
+  tela** dá para trocar para **Claro**; ao salvar, o serviço web reinicia e a
+  mudança vale na hora. Configs antigas, sem `web_theme`, já abrem escuras.
+- Site: o seletor de tema no cabeçalho agora mostra o texto (**Automático**,
+  **Claro**, **Escuro**) e não só o ícone.
+
+### Segurança
+- Senha da web em formato versionado `scrypt$<n>$<salt>$<digest>` com n=2^15
+  (32 MiB) e re-hash automático de hashes antigos no primeiro login; custo
+  lido do config limitado (4 KiB a 128 MiB) para um arquivo adulterado não
+  virar DoS; verificação em tempo uniforme mesmo sem hash.
+- Login protegido contra força bruta **por origem**: espera exponencial de
+  0,5 s a 30 s, bloqueio de 10 min após 20 falhas e freio global alto. O
+  contador global de 5 falhas (que trancava a tela para todos) saiu.
+- Tenant Microsoft validado antes de entrar na URL do OAuth2; endpoint OAuth2
+  só por HTTPS; resposta OAuth2 limitada a 256 KiB; cache de token limitado
+  e com expiração.
+- Tela web sobe com XSRF e CORS explícitos; aviso quando a chave TLS é
+  legível por outros usuários ou o certificado não existe.
+- Contas: aviso na tela ao desligar "Verificar certificado TLS" e ao enviar
+  sem criptografia para servidor externo.
+- Units systemd com `UMask=0077` (arquivos da fila 0600/0700),
+  `RestrictAddressFamilies` e limite de reinícios (`StartLimitBurst`); a unit
+  da web ganhou `ProtectSystem=strict`, `ProtectHome` e `PrivateTmp`.
+
+### Estabilidade
+- Encerramento gracioso em SIGTERM/SIGINT (systemctl stop/restart): fecha a
+  porta, espera até 30 s o envio em andamento e sai com código 0.
+- Porta SMTP aberta antes de iniciar os workers (bind com falha não deixa
+  worker rodando à toa) e fila de conexões pendentes de 5 para 128.
+- Worker com espera progressiva (até 30 s) em erro repetido; limitador de
+  taxa remove IPs inativos da memória.
+- Criação da `secret.key` atômica (hard link) e à prova de corrida entre
+  daemon, web e CLI; ninguém lê chave meio-gravada.
+- Conexão ao provedor com prazo total e no máximo 8 endereços tentados
+  (antes: N endereços × timeout).
+
+### Adicionado
+- Site institucional (`site/`) com tema claro/escuro, publicado pelo branch
+  `gh-pages` fora do download do código, e `scripts/publish_site.sh`.
+- Documentação de apoio (Pix) e de publicação do site; `test_hardening.py`.
+- CI com ruff, bandit, shellcheck, Python 3.10 e 3.12 e verificação do site.
+
+### Corrigido
+- `test_e2e.py` falhava em máquinas cujo único IP é link-local (169.254/16).
+
 ## [1.4.0] - 2026-12-25
 
 ### Adicionado

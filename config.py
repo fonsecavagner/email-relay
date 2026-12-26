@@ -20,6 +20,7 @@ import hmac
 import http.client
 import json
 import os
+import re
 import smtplib
 import socket
 import ssl
@@ -93,6 +94,7 @@ DEFAULT_DATA = {
     "web_password": "",            # hash scrypt (main.py web password)
     "web_idle_minutes": 10,        # logout por inatividade na web
     "web_https": True,             # usa web.crt/web.key se existirem
+    "web_theme": "dark",           # tema da interface web: dark | light
     "accounts": [],
 }
 
@@ -102,6 +104,15 @@ LISTEN_ALL = "0.0.0.0"
 LISTEN_LOCAL = "127.0.0.1"
 _LISTEN_ALL_ALIASES = {"", "lan", "rede", "externo", "external", "all", "todas", "*", "0.0.0.0", "::"}
 _LISTEN_LOCAL_ALIASES = {"localhost", "local", "loopback", "127.0.0.1"}
+
+WEB_THEMES = {"dark": "Escuro", "light": "Claro"}
+_THEME_ALIASES = {"": "dark", "dark": "dark", "escuro": "dark", "auto": "dark", "automático": "dark",
+                  "automatico": "dark", "light": "light", "claro": "light"}
+
+
+def normalize_web_theme(value) -> str:
+    """Normaliza o tema da web ('escuro'/'dark'/vazio -> 'dark'; 'claro' -> 'light')."""
+    return _THEME_ALIASES.get(str(value or "").strip().lower(), "dark")
 
 
 def normalize_listen_host(value) -> str:
@@ -190,21 +201,79 @@ def dir_lock(folder: Path):
 
 
 # -- senha da tela web ------------------------------------------------------
+# Formato atual:  scrypt$<n>$<salt_hex>$<digest_hex>
+# Formato legado: scrypt$<salt_hex>$<digest_hex>   (n = 2**14)
+# Limites de `n` no hash lido: um config adulterado nao pode forcar o servidor
+# a gastar memoria/CPU absurdas no login (DoS por configuracao).
+SCRYPT_R, SCRYPT_P = 8, 1
+SCRYPT_N_NEW = 2**15                 # 32 MiB por verificacao
+SCRYPT_N_LEGACY = 2**14              # 16 MiB (hashes gravados ate a 1.4)
+SCRYPT_N_MIN, SCRYPT_N_MAX = 2**12, 2**17          # 4 KiB .. 128 MiB por verificacao
+_SCRYPT_MAXMEM = 2 * 128 * SCRYPT_R * SCRYPT_N_MAX  # ~256 MiB (limite do OpenSSL: 2 GiB)
+_DUMMY_SALT = bytes.fromhex("6c6f67696e2d74696d696e672d73616c74")  # "login-timing-salt"
+MIN_PASSWORD_LENGTH = 8
+
+
+def _scrypt(password: str, salt: bytes, n: int) -> bytes:
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=n, r=SCRYPT_R,
+                          p=SCRYPT_P, maxmem=_SCRYPT_MAXMEM)
+
+
 def hash_password(password: str) -> str:
-    if len(password) < 8:
-        raise ValueError("A senha precisa de pelo menos 8 caracteres.")
+    if len(password) < MIN_PASSWORD_LENGTH:
+        raise ValueError(f"A senha precisa de pelo menos {MIN_PASSWORD_LENGTH} caracteres.")
     salt = os.urandom(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
-    return f"scrypt${salt.hex()}${digest.hex()}"
+    digest = _scrypt(password, salt, SCRYPT_N_NEW)
+    return f"scrypt${SCRYPT_N_NEW}${salt.hex()}${digest.hex()}"
+
+
+def parse_password_hash(stored: str):
+    """(n, salt, digest_hex) do hash gravado; ValueError se invalido/fora do limite."""
+    parts = str(stored or "").split("$")
+    if len(parts) == 3 and parts[0] == "scrypt":
+        n, (salt, digest) = SCRYPT_N_LEGACY, parts[1:]
+    elif len(parts) == 4 and parts[0] == "scrypt":
+        n, salt, digest = int(parts[1]), parts[2], parts[3]
+    else:
+        raise ValueError("formato de hash desconhecido")
+    if n < SCRYPT_N_MIN or n > SCRYPT_N_MAX or (n & (n - 1)):
+        raise ValueError("custo scrypt fora do limite")
+    return n, bytes.fromhex(salt), digest.lower()
 
 
 def verify_password(password: str, stored: str) -> bool:
+    """Confere a senha em tempo praticamente uniforme.
+
+    Mesmo com hash ausente/corrompido, uma verificacao scrypt completa e feita
+    (salt fixo), para nao revelar pelo tempo de resposta se o hash existe.
+    """
     try:
-        _, salt, digest = stored.split("$")
-        test = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1)
-        return hmac.compare_digest(test.hex(), digest)
-    except (ValueError, AttributeError):
-        return False
+        n, salt, digest = parse_password_hash(stored)
+    except (ValueError, TypeError):
+        n, salt, digest = SCRYPT_N_LEGACY, _DUMMY_SALT, ""
+    test = _scrypt(str(password or ""), salt, n).hex()
+    return bool(digest) and hmac.compare_digest(test, digest)
+
+
+def password_needs_rehash(stored: str) -> bool:
+    """True se o hash gravado e legado ou mais fraco que o atual."""
+    try:
+        n, _salt, _digest = parse_password_hash(stored)
+    except (ValueError, TypeError):
+        return True
+    return n < SCRYPT_N_NEW
+
+
+def validate_tenant(tenant) -> str:
+    """Tenant Microsoft valido: common | consumers | organizacoes | dominio | GUID.
+
+    Fica no meio de uma URL; qualquer outra coisa (barras, @, #, espacos) e
+    recusada para nao montar um endpoint inesperado.
+    """
+    value = str(tenant or "").strip() or "common"
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.\-]{0,126}", value) or ".." in value:
+        raise ValueError(f"tenant inválido: {value!r} (use o domínio ou o ID do tenant)")
+    return value
 
 
 IDLE_CHOICES = (2, 5, 10, 15, 20)
@@ -299,18 +368,63 @@ class SecretStore:
                     "Rode: pip install -r requirements.txt"
                 ) from exc
             if self.key_path.exists():
-                key = self.key_path.read_bytes().strip()
+                key = self._read_key_settled()
             else:
-                self.key_path.parent.mkdir(parents=True, exist_ok=True)
-                key = Fernet.generate_key()
-                fd = os.open(self.key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                try:
-                    os.write(fd, key)
-                finally:
-                    os.close(fd)
-                inherit_owner(self.key_path)
+                key = self._create_key(Fernet.generate_key())
             self._fernet = Fernet(key)
         return self._fernet
+
+    def _read_key_settled(self, timeout=5.0) -> bytes:
+        """Le a chave, esperando ela terminar de ser gravada por outro processo.
+
+        Daemon, web e CLI podem criar a chave ao mesmo tempo. A publicação é
+        atômica (hard link), mas em sistemas de arquivo sem hard link há uma
+        janela em que o arquivo existe vazio; aqui ela é absorvida.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            key = self.key_path.read_bytes().strip()
+            if len(key) >= 32:
+                return key
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Chave inválida em {self.key_path} (esperado Fernet de 44 bytes).")
+            time.sleep(0.02)
+
+    def _create_key(self, key: bytes) -> bytes:
+        """Cria a chave sem nunca deixar um arquivo meio-gravado no destino."""
+        self.key_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.key_path.with_name(f".{self.key_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            try:
+                os.write(fd, key)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            inherit_owner(tmp)
+            try:
+                os.link(tmp, self.key_path)  # atômico; FileExistsError = outro ganhou
+            except FileExistsError:
+                return self._read_key_settled()
+            except OSError:
+                # FS sem hard link: O_EXCL + gravação direta; quem perder a
+                # corrida espera o outro terminar de gravar (_read_key_settled).
+                try:
+                    fd2 = os.open(self.key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    return self._read_key_settled()
+                try:
+                    os.write(fd2, key)
+                    os.fsync(fd2)
+                finally:
+                    os.close(fd2)
+                inherit_owner(self.key_path)
+            return key
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
     def encrypt(self, plain: str) -> str:
         if not plain:
@@ -517,15 +631,29 @@ class _IPv4Handler(urllib.request.HTTPSHandler):
         return self.do_open(_IPv4HTTPSConnection, req, context=ssl.create_default_context())
 
 
+OAUTH_MAX_RESPONSE = 256 * 1024  # resposta OAuth2 real tem poucos KB
+
+
+def _read_limited(resp) -> str:
+    """Le no maximo OAUTH_MAX_RESPONSE bytes (resposta anomala nao enche a RAM)."""
+    return resp.read(OAUTH_MAX_RESPONSE + 1)[:OAUTH_MAX_RESPONSE].decode("utf-8", "replace")
+
+
 def _post_form(url, data: dict, timeout=30) -> dict:
+    if not str(url).startswith("https://"):
+        raise OAuthError("Endpoint OAuth2 precisa ser HTTPS.", "invalid_client")
     body = urllib.parse.urlencode(data).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers={
         "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
     try:
         with urllib.request.build_opener(_IPv4Handler()).open(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
+            raw = _read_limited(resp)
+            try:
+                return json.loads(raw)
+            except ValueError as exc:
+                raise OAuthError("Resposta OAuth2 inválida (não é JSON).") from exc
     except urllib.error.HTTPError as exc:
-        raw = exc.read().decode("utf-8", "replace")
+        raw = _read_limited(exc)
         try:
             err = json.loads(raw)
         except Exception:
@@ -536,6 +664,18 @@ def _post_form(url, data: dict, timeout=30) -> dict:
 
 
 _TOKEN_CACHE: dict = {}
+_TOKEN_CACHE_MAX = 64
+
+
+def _cache_put(key, entry) -> None:
+    """Grava no cache sem crescer sem limite (conta removida nao deixa resto)."""
+    now = time.time()
+    for old in [k for k, (_tok, exp) in _TOKEN_CACHE.items() if exp <= now]:
+        _TOKEN_CACHE.pop(old, None)
+    if len(_TOKEN_CACHE) >= _TOKEN_CACHE_MAX:
+        oldest = min(_TOKEN_CACHE, key=lambda k: _TOKEN_CACHE[k][1])
+        _TOKEN_CACHE.pop(oldest, None)
+    _TOKEN_CACHE[key] = entry
 
 
 def _token_key(acc: dict, refresh_token: str):
@@ -560,7 +700,10 @@ def get_access_token(acc: dict, on_token_refreshed=None, use_cache=True) -> str:
         data["client_secret"] = acc["client_secret"]
     url = preset["token_url"]
     if provider == "microsoft365":
-        url = url.format(tenant=(acc.get("tenant") or "common").strip() or "common")
+        try:
+            url = url.format(tenant=validate_tenant(acc.get("tenant")))
+        except ValueError as exc:
+            raise OAuthError(str(exc), "invalid_client") from exc
         data["scope"] = preset["scope"]
     if provider == "google" and not data.get("client_secret"):
         raise OAuthError("O Google exige o client secret para renovar o token.", "invalid_client")
@@ -572,14 +715,14 @@ def get_access_token(acc: dict, on_token_refreshed=None, use_cache=True) -> str:
     if new_refresh != refresh_token and on_token_refreshed:
         on_token_refreshed(new_refresh)
     entry = (token, time.time() + max(int(resp.get("expires_in") or 3600) - 300, 0))
-    _TOKEN_CACHE[_token_key(acc, refresh_token)] = entry
-    _TOKEN_CACHE[_token_key(acc, new_refresh)] = entry
+    _cache_put(_token_key(acc, refresh_token), entry)
+    _cache_put(_token_key(acc, new_refresh), entry)
     return token
 
 
 def microsoft_device_check(client_id, device_code, tenant="common"):
     """Uma consulta: None enquanto o usuario nao autorizou."""
-    url = f"https://login.microsoftonline.com/{(tenant or 'common').strip()}/oauth2/v2.0/token"
+    url = f"https://login.microsoftonline.com/{validate_tenant(tenant)}/oauth2/v2.0/token"
     try:
         return _post_form(url, {"grant_type": "urn:ietf:params:oauth:grant-type:device_code",
                                 "client_id": client_id, "device_code": device_code})
@@ -590,8 +733,7 @@ def microsoft_device_check(client_id, device_code, tenant="common"):
 
 
 def microsoft_device_start(client_id, tenant="common", scope=None) -> dict:
-    tenant = (tenant or "common").strip() or "common"
-    url = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/devicecode"
+    url = f"https://login.microsoftonline.com/{validate_tenant(tenant)}/oauth2/v2.0/devicecode"
     return _post_form(
         url,
         {"client_id": client_id, "scope": scope or PRESETS["microsoft365"]["scope"]},
@@ -600,8 +742,7 @@ def microsoft_device_start(client_id, tenant="common", scope=None) -> dict:
 
 def microsoft_device_poll(client_id, device_code, tenant="common", interval=5,
                           timeout_s=900, on_wait=None) -> dict:
-    tenant = (tenant or "common").strip() or "common"
-    url = f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
+    url = f"https://login.microsoftonline.com/{validate_tenant(tenant)}/oauth2/v2.0/token"
     wait = max(int(interval or 5), 1)
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -883,6 +1024,9 @@ def _auth_xoauth2(smtp, user, token):
         raise smtplib.SMTPAuthenticationError(code, resp)
 
 
+MAX_RESOLVED_ADDRESSES = 8  # enderecos tentados por conexao (IPv4 primeiro)
+
+
 def _ipv4_socket(host, port, timeout, source_address=None):
     """Abre um socket TCP **IPv4** para host:porta (preferencial).
 
@@ -894,16 +1038,23 @@ def _ipv4_socket(host, port, timeout, source_address=None):
     infos = socket.getaddrinfo(host, port, socket.AF_UNSPEC, socket.SOCK_STREAM)
     if not infos:
         raise OSError(f"host nao resolveu: {host}")
-    ordered = [i for i in infos if i[0] == socket.AF_INET] + \
-              [i for i in infos if i[0] != socket.AF_INET]
+    ordered = ([i for i in infos if i[0] == socket.AF_INET]
+               + [i for i in infos if i[0] != socket.AF_INET])[:MAX_RESOLVED_ADDRESSES]
+    # Prazo total: com N enderecos, N timeouts cheios travariam o worker por
+    # minutos. Cada tentativa recebe no maximo o tempo que ainda resta.
+    deadline = time.monotonic() + max(float(timeout or 20), 1.0)
     last_exc = None
     for family, socktype, proto, _canon, sockaddr in ordered:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         sock = socket.socket(family, socktype, proto)
         try:
-            sock.settimeout(timeout)
+            sock.settimeout(remaining)
             if source_address:
                 sock.bind(source_address)
             sock.connect(sockaddr)
+            sock.settimeout(timeout)  # a sessao em si segue com o timeout da conta
             return sock, sockaddr
         except OSError as exc:
             last_exc = exc
@@ -912,7 +1063,9 @@ def _ipv4_socket(host, port, timeout, source_address=None):
             except OSError:
                 pass
             continue
-    raise last_exc if last_exc is not None else OSError(f"sem rota para {host}:{port}")
+    if last_exc is None:
+        last_exc = TimeoutError(f"tempo esgotado conectando em {host}:{port}")
+    raise last_exc
 
 
 def open_upstream(acc: dict, on_token_refreshed=None, use_cache=True):

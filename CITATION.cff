@@ -1,7 +1,7 @@
 cff-version: 1.2.1
 message: "Se voce usar este software, por favor cite-o conforme abaixo."
 title: "Email Relay"
-version: 1.4.0
+version: 1.5.0
 date-released: 2026-12-25
 authors:
   - family-names: "Fonseca"

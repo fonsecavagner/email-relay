@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from config import normalize_listen_host, resolve_config_path  # noqa: E402
+from config import normalize_listen_host, normalize_web_theme, resolve_config_path  # noqa: E402
 
 
 def _web_bind() -> tuple[str, int]:
@@ -43,8 +43,16 @@ def _web_bind() -> tuple[str, int]:
     return host, port
 
 
-def main() -> None:
-    host, port = _web_bind()
+def _web_theme() -> str:
+    try:
+        data = json.loads(resolve_config_path().read_text(encoding="utf-8"))
+    except Exception:
+        return "dark"
+    return normalize_web_theme(data.get("web_theme", "dark"))
+
+
+def build_argv(host: str, port: int, theme: str = "dark") -> list:
+    """Argumentos do Streamlit (funcao pura, testavel sem subir o servidor)."""
     webui = str(HERE / "webui.py")
     argv = [
         sys.executable,
@@ -66,7 +74,29 @@ def main() -> None:
         "minimal",
         "--theme.primaryColor",
         "#2F6FDB",
+        "--theme.base",
+        normalize_web_theme(theme),
+        # Segurança explícita (padrões do Streamlit, fixados para não mudarem
+        # numa atualização): proteção XSRF em formulários/websocket e CORS.
+        "--server.enableXsrfProtection",
+        "true",
+        "--server.enableCORS",
+        "true",
+        "--server.runOnSave",
+        "false",
+        "--server.maxMessageSize",
+        "16",
     ]
+    if normalize_web_theme(theme) == "dark":
+        argv += ["--theme.backgroundColor", "#0F172A", "--theme.secondaryBackgroundColor", "#1E293B",
+                 "--theme.textColor", "#E2E8F0"]
+    return argv
+
+
+def main() -> None:
+    host, port = _web_bind()
+    theme = _web_theme()
+    argv = build_argv(host, port, theme)
     cfg = resolve_config_path()
     cert, key = cfg.parent / "web.crt", cfg.parent / "web.key"
     try:
@@ -74,7 +104,13 @@ def main() -> None:
     except Exception:
         https = True
     if https and cert.is_file() and key.is_file():
+        if key.stat().st_mode & 0o077:
+            print(f"AVISO: {key} legível por outros usuários (modo {oct(key.stat().st_mode & 0o777)}); "
+                  f"use: chmod 600 {key}", file=sys.stderr)
         argv += ["--server.sslCertFile", str(cert), "--server.sslKeyFile", str(key)]
+    elif https:
+        print("AVISO: web_https ligado, mas web.crt/web.key não existem; a tela sobe em HTTP.",
+              file=sys.stderr)
     # Mantem o diretorio de trabalho no projeto (imports relativos da webui).
     os.chdir(HERE)
     print(f"Email Relay web: escutando em {host}:{port} (config)", flush=True)

@@ -29,3 +29,17 @@ com firewall/VPN ou restrinja a `127.0.0.1` pela aba Configurações da web. Exp
 portas numa rede não confiável sem proteção é **uso indevido**, não
 vulnerabilidade do software — mas relatos de exposição acidental por
 comportamento do programa são bem-vindos.
+
+## Proteções implementadas (1.5.0)
+
+| Camada | Medida |
+| --- | --- |
+| Segredos em repouso | Fernet (`enc:v1:`); chave `secret.key` 0600 criada sem corrida entre processos |
+| Senha da web | scrypt versionado (`scrypt$n$salt$digest`, n=2^15), re-hash automático, verificação em tempo uniforme, custo limitado ao ler o config |
+| Login | Espera exponencial e bloqueio **por origem** (não global), freio contra ataque distribuído, logout por inatividade |
+| Tela web | HTTPS (certificado gerado no install), XSRF/CORS explícitos, segredos nunca voltam ao navegador, sudoers restrito a restart/stop/start |
+| OAuth2 | Só HTTPS, tenant validado, resposta limitada, cache de token limitado |
+| Serviço | Usuário dedicado, `CAP_NET_BIND_SERVICE`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `UMask=0077`, `RestrictAddressFamilies`, limite de reinícios |
+| SMTP local | Redes permitidas, taxa por IP, conexões, linha, destinatários e tamanho limitados; encerramento gracioso |
+
+Relatos de falhas nesses controles são exatamente o que interessa reportar.
