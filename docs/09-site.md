@@ -46,7 +46,8 @@ gh api -X POST repos/fonsecavagner/email-relay/pages \
 
 ## Tema claro/escuro
 
-O botão do cabeçalho alterna **automático → claro → escuro**; a escolha fica
+O botão **Tema** do cabeçalho (com o nome do modo atual) alterna **automático →
+claro → escuro**; a escolha fica
 no `localStorage` do navegador e o "automático" segue o tema do sistema.
 
 ## Apoie o projeto

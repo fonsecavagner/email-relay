@@ -24,7 +24,8 @@ from config import (  # noqa: E402
     IDLE_CHOICES, OAUTH_TXT_TEMPLATE, PRESETS, idle_minutes, session_expired, PROVIDER_ORDER, PROVIDER_SHORT, ConfigStore,
     account_from, account_problems, google_auth_url, google_exchange_code,
     hash_password, local_ipv4_addresses, merge_secrets, microsoft_device_check,
-    microsoft_device_start, new_account, normalize_listen_host, parse_oauth2_txt,
+    microsoft_device_start, new_account, normalize_listen_host, normalize_web_theme, parse_oauth2_txt,
+    WEB_THEMES,
     MIN_PASSWORD_LENGTH, password_needs_rehash, spool_dir_for, validate_account, verify_password,
 )
 from login_guard import LoginGuard, human_wait  # noqa: E402
@@ -527,6 +528,11 @@ def settings_tab() -> None:
         done(f"Logout após {minutes} minutos sem uso")
 
     with st.form("settings"):
+        st.subheader("Aparência")
+        current_theme = normalize_web_theme(data.get("web_theme", "dark"))
+        theme = st.selectbox("Tema desta tela", list(WEB_THEMES), list(WEB_THEMES).index(current_theme),
+                             format_func=WEB_THEMES.get, key="web-theme",
+                             help="A mudança vale ao salvar (reinício rápido do serviço web).")
         st.subheader("Rede")
         a, b = st.columns(2)
         smtp_host = scope(a, "Quem acessa o SMTP (porta 25)", "listen_host")
@@ -549,10 +555,11 @@ def settings_tab() -> None:
         except ValueError as exc:
             st.error(f"Rede inválida: {exc}")
         else:
-            restart_web = web_host != normalize_listen_host(data.get("web_listen_host", "0.0.0.0"))
+            restart_web = (web_host != normalize_listen_host(data.get("web_listen_host", "0.0.0.0"))
+                           or theme != current_theme)
             store.update_settings(listen_host=smtp_host, web_listen_host=web_host, allowed_networks=nets,
                                   rate_limit_per_minute=int(rate), workers=int(workers),
-                                  admin_address=admin.strip(), failover=failover)
+                                  admin_address=admin.strip(), failover=failover, web_theme=theme)
             ok, out = systemctl("restart", SMTP_UNIT)
             if ok and restart_web:
                 ok, out = systemctl("restart", "--no-block", WEB_UNIT)

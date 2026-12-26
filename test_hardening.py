@@ -25,7 +25,7 @@ sys.path.insert(0, str(HERE))
 import config  # noqa: E402
 from config import (  # noqa: E402
     ConfigStore, OAuthError, SCRYPT_N_LEGACY, SCRYPT_N_NEW, SecretStore, _post_form,
-    _read_limited, hash_password, parse_password_hash, password_needs_rehash,
+    _read_limited, hash_password, normalize_web_theme, parse_password_hash, password_needs_rehash,
     validate_tenant, verify_password,
 )
 from login_guard import LoginGuard, human_wait  # noqa: E402
@@ -270,6 +270,34 @@ class RelayServerTests(unittest.TestCase):
             self.assertTrue(server.within_rate("10.1.1.2"))
         self.assertNotIn("10.1.1.1", server._rate)  # podado
         self.assertIn("10.1.1.2", server._rate)
+
+
+
+class WebThemeTests(unittest.TestCase):
+    """Tema da interface web (padrao escuro; claro sob demanda)."""
+
+    def test_default_is_dark(self):
+        self.assertEqual(config.DEFAULT_DATA.get("web_theme"), "dark")
+        self.assertEqual(normalize_web_theme(None), "dark")
+        self.assertEqual(normalize_web_theme(""), "dark")
+
+    def test_aliases(self):
+        for value in ("dark", "escuro", "Escuro", "auto", " automático "):
+            self.assertEqual(normalize_web_theme(value), "dark")
+        for value in ("light", "Claro", "LIGHT"):
+            self.assertEqual(normalize_web_theme(value), "light")
+
+    def test_unknown_falls_back_to_dark(self):
+        self.assertEqual(normalize_web_theme("<script>"), "dark")
+
+    def test_launcher_argv(self):
+        import web_launcher
+        dark = web_launcher.build_argv("127.0.0.1", 8501, "dark")
+        self.assertEqual(dark[dark.index("--theme.base") + 1], "dark")
+        self.assertIn("--theme.backgroundColor", dark)
+        light = web_launcher.build_argv("127.0.0.1", 8501, "light")
+        self.assertEqual(light[light.index("--theme.base") + 1], "light")
+        self.assertNotIn("--theme.backgroundColor", light)
 
 
 if __name__ == "__main__":

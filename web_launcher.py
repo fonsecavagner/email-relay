@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from config import normalize_listen_host, resolve_config_path  # noqa: E402
+from config import normalize_listen_host, normalize_web_theme, resolve_config_path  # noqa: E402
 
 
 def _web_bind() -> tuple[str, int]:
@@ -43,8 +43,16 @@ def _web_bind() -> tuple[str, int]:
     return host, port
 
 
-def main() -> None:
-    host, port = _web_bind()
+def _web_theme() -> str:
+    try:
+        data = json.loads(resolve_config_path().read_text(encoding="utf-8"))
+    except Exception:
+        return "dark"
+    return normalize_web_theme(data.get("web_theme", "dark"))
+
+
+def build_argv(host: str, port: int, theme: str = "dark") -> list:
+    """Argumentos do Streamlit (funcao pura, testavel sem subir o servidor)."""
     webui = str(HERE / "webui.py")
     argv = [
         sys.executable,
@@ -66,6 +74,8 @@ def main() -> None:
         "minimal",
         "--theme.primaryColor",
         "#2F6FDB",
+        "--theme.base",
+        normalize_web_theme(theme),
         # Segurança explícita (padrões do Streamlit, fixados para não mudarem
         # numa atualização): proteção XSRF em formulários/websocket e CORS.
         "--server.enableXsrfProtection",
@@ -77,6 +87,16 @@ def main() -> None:
         "--server.maxMessageSize",
         "16",
     ]
+    if normalize_web_theme(theme) == "dark":
+        argv += ["--theme.backgroundColor", "#0F172A", "--theme.secondaryBackgroundColor", "#1E293B",
+                 "--theme.textColor", "#E2E8F0"]
+    return argv
+
+
+def main() -> None:
+    host, port = _web_bind()
+    theme = _web_theme()
+    argv = build_argv(host, port, theme)
     cfg = resolve_config_path()
     cert, key = cfg.parent / "web.crt", cfg.parent / "web.key"
     try:

@@ -137,7 +137,8 @@ Tela amigável em Streamlit com as abas **Contas** (criar/editar, Salvar,
 Validar, Enviar teste, Excluir), **Fila** (flush, limpar `dead`/tudo,
 `retry` por mensagem), **Importar (.txt)** e **Rede**. Ela usa o mesmo
 config e a mesma fila do daemon. Por padrão escuta em `0.0.0.0:8501`
-(localhost e IP da rede local).
+(localhost e IP da rede local). A tela abre em **tema escuro**; para usar o
+claro, vá em **Configurações → Aparência → Tema desta tela** (vale ao salvar).
 
 A web é um serviço **separado** do relay — desligá-la não afeta a porta 25:
 

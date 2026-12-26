@@ -94,6 +94,7 @@ DEFAULT_DATA = {
     "web_password": "",            # hash scrypt (main.py web password)
     "web_idle_minutes": 10,        # logout por inatividade na web
     "web_https": True,             # usa web.crt/web.key se existirem
+    "web_theme": "dark",           # tema da interface web: dark | light
     "accounts": [],
 }
 
@@ -103,6 +104,15 @@ LISTEN_ALL = "0.0.0.0"
 LISTEN_LOCAL = "127.0.0.1"
 _LISTEN_ALL_ALIASES = {"", "lan", "rede", "externo", "external", "all", "todas", "*", "0.0.0.0", "::"}
 _LISTEN_LOCAL_ALIASES = {"localhost", "local", "loopback", "127.0.0.1"}
+
+WEB_THEMES = {"dark": "Escuro", "light": "Claro"}
+_THEME_ALIASES = {"": "dark", "dark": "dark", "escuro": "dark", "auto": "dark", "automático": "dark",
+                  "automatico": "dark", "light": "light", "claro": "light"}
+
+
+def normalize_web_theme(value) -> str:
+    """Normaliza o tema da web ('escuro'/'dark'/vazio -> 'dark'; 'claro' -> 'light')."""
+    return _THEME_ALIASES.get(str(value or "").strip().lower(), "dark")
 
 
 def normalize_listen_host(value) -> str:

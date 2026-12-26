@@ -6,6 +6,14 @@ o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
 ## [1.5.0] - 2026-12-26
 
+### Interface
+- **Tema escuro na interface web**: a tela sobe escura por padrão
+  (`web_theme: "dark"` no config). Em **Configurações → Aparência → Tema desta
+  tela** dá para trocar para **Claro**; ao salvar, o serviço web reinicia e a
+  mudança vale na hora. Configs antigas, sem `web_theme`, já abrem escuras.
+- Site: o seletor de tema no cabeçalho agora mostra o texto (**Automático**,
+  **Claro**, **Escuro**) e não só o ícone.
+
 ### Segurança
 - Senha da web em formato versionado `scrypt$<n>$<salt>$<digest>` com n=2^15
   (32 MiB) e re-hash automático de hashes antigos no primeiro login; custo
