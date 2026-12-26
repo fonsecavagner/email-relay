@@ -212,31 +212,46 @@ mudança de `listen_host`/`listen_port`, sim).
 
 ## A tela de configuração (`ui`)
 
-- **Tab / Shift-Tab** alterna o foco: lista de contas → campos → botões;
-- **Seta cima/baixo** navega; **esquerda/direita** ajusta provedor, segurança e
-  autenticação; **Espaço** liga/desliga sim/não; o mouse também funciona
-  (clique numa conta, num campo ou num botão);
-- Botões (também por tecla de função):
+A tela segue o mesmo modelo da interface web: cinco abas no topo —
+**1 Início**, **2 Contas**, **3 Fila**, **4 Histórico** e **5 Ajuda**. A
+linha de botões mostra sempre as funções da aba atual.
 
-| Botão | Tecla | Ação |
+| Aba | O que mostra | Funções |
 |---|---|---|
-| Salvar | F2 | Grava a conta com os segredos criptografados |
-| Validar | F3 | Conecta no provedor e autentica, sem enviar nada |
-| Enviar teste | F4 | Valida e envia um e-mail de teste para o próprio remetente |
-| Nova | F5 | Cria uma conta em branco (provedor Microsoft 365) |
-| Excluir | F6 | Apaga a conta (pressionar duas vezes confirma) |
-| Obter token | F7 | Fluxo OAuth2 guiado (Microsoft: código de ativação; Google: código de autorização) |
-| Importar txt | F8 | Importa conta OAuth2 de um arquivo `.txt` (seção 03) |
-| Flush fila | F9 | Força a entrega imediata da fila (zera o backoff) |
-| Limpar fila | F10 | Apaga `dead/` + `new/` (pressionar duas vezes confirma) |
-| Voltar | Esc | Sai da tela |
+| 1 Início | Situação do relay em uma linha (SMTP, contas prontas, falhas), números de 24 h, último envio, último erro, exemplo de configuração das aplicações e registro de atividade | F6 Nova conta · F9 Enviar pendentes agora |
+| 2 Contas | Lista com ● ativa / ◐ pausada / ⚠ incompleta e ★ padrão; formulário em seções (Conexão, Identificação, Autenticação, Opções) com só os campos que valem para o provedor | F6 Nova · F7 Salvar · F8 Validar · F9 Enviar teste · F10 Excluir · F11 Obter token · F12 Importar .txt |
+| 3 Fila | Grupos Com falha / Aguardando / Enviando com contagem, tabela e detalhe da mensagem (erro e próxima tentativa) | F6 Enviar pendentes agora · F7 Tentar de novo · F8 Apagar mensagem · F9 Limpar fila |
+| 4 Histórico | Últimos envios com data, destinatário, assunto, tamanho e conta | F7 Atualizar |
+| 5 Ajuda | Primeiros passos, o que fazer quando algo falha e todas as teclas | F7 Atualizar |
 
-Campos por conta: nome, provedor, host, porta, segurança
-(STARTTLS/SSL/nenhuma), usuário, remetente (From), método de autenticação
-(senha ou OAuth2), senha/senha de app, Client ID, Client Secret, Tenant
-Microsoft, Refresh Token, timeout, verificar certificado TLS, ativa e padrão.
-Trocar o **provedor** preenche automaticamente host/porta/segurança com os
-padrões dele (sobrescrevíveis).
+- **Tab / Shift-Tab** alterna a área em foco (abas → conteúdo → botões);
+  **1–5** (ou F1–F5) vão direto para uma aba; **←→** também trocam de aba.
+- **Enter** abre a conta selecionada ou aciona o botão em foco; **↑↓**
+  navega; **←→** ajusta provedor, segurança e autenticação; **Espaço**
+  liga/desliga sim/não; **Home/End** vão ao início/fim do campo.
+- **/** busca contas, mensagens da fila ou envios do histórico;
+  **?** abre a ajuda rápida; **Esc** fecha a janela, volta um nível ou sai
+  — se houver alteração não salva, a tela pergunta se quer **Salvar**,
+  **Descartar** ou **Cancelar**.
+- **F10 Excluir**, **F8 Apagar mensagem** e **F9 Limpar fila** pedem
+  confirmação numa janela; Esc cancela.
+- **Validar** conecta no provedor e autentica **sem** enviar e-mail;
+  **Enviar teste** envia uma mensagem para o próprio remetente da conta.
+- O mouse funciona: clique nas abas, contas, campos, mensagens e botões.
+- Senhas, client secrets e refresh tokens aparecem mascarados e são
+  gravados criptografados (`enc:v1:...`) no `config.json`; a chave fica em
+  `secret.key` ao lado dele (permissão `0600`). Faça backup dos dois juntos
+  — sem a chave, os segredos não podem ser lidos.
+- Campos por conta: provedor, servidor, porta, segurança
+  (STARTTLS/SSL/nenhuma), verificar certificado, nome, e-mail da caixa,
+  remetente (From), autenticação (OAuth2 ou senha), senha/senha de app,
+  Client ID, Client Secret, Tenant Microsoft, Refresh Token, timeout, ativa
+  e padrão. Trocar o **provedor** preenche servidor, porta e segurança com
+  os padrões dele.
+- Terminais sem UTF-8 (ou símbolos quebrados): `EMAIL_RELAY_TUI_ASCII=1`
+  troca os símbolos por ASCII. O tamanho mínimo é 72x20.
+
+![Aba Contas da tela de configuração](img/tui-contas.png)
 
 ## Limites dos provedores (não são do relay)
 

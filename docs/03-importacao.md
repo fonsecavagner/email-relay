@@ -86,7 +86,7 @@ python3 main.py import-oauth2 conta.txt             # importa e salva
 python3 main.py import-oauth2 conta.txt --validate  # importa e já valida no provedor
 ```
 
-Pela tela de configuração: botão **Importar txt** (F8) — informe o caminho do
+Pela tela de configuração: botão **Importar .txt** (F12, aba Contas) — informe o caminho do
 arquivo e pressione Enter.
 
 Como serviço (mesmo usuário e config do serviço):
@@ -113,7 +113,7 @@ sudo -u emailrelay env EMAIL_RELAY_CONFIG=/etc/email-relay/config.json \
 O importador espera que você já tenha o refresh token. Há duas formas de
 obtê-lo:
 
-1. **Pela tela (F7, "Obter token")** — o fluxo guiado coloca o token direto no
+1. **Pela tela (F11, "Obter token")** — o fluxo guiado coloca o token direto no
    campo da conta; nesse caso o `.txt` é desnecessário.
 2. **Manualmente** — registre um app OAuth2 no provedor (Azure AD para o
    Microsoft 365, com permissão delegada `SMTP.Send`; Google Cloud Console

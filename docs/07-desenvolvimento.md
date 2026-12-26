@@ -35,7 +35,7 @@ email-relay/
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m py_compile main.py config.py relay.py tui.py webui.py web_launcher.py sendmail_local.py test_e2e.py test_webui.py
+.venv/bin/python -m py_compile main.py config.py relay.py tui.py webui.py web_launcher.py sendmail_local.py test_e2e.py test_webui.py test_tui.py
 ```
 
 ## Testes
@@ -57,8 +57,11 @@ O `test_webui.py` roda a tela com o **AppTest** do Streamlit (sem servidor)
 em três cenários — conta sem padrão marcada, config vazia e conta padrão
 explícita — e falha se a tela lançar qualquer exceção ao abrir.
 
-Para exercitar a tela, use um PTY real e envie as teclas de função no formato
-do terminal (ex.: xterm — F2 = `ESC O Q`, F8 = `ESC [ 19 ~`).
+O `test_tui.py` roda a TUI sem terminal (uma tela falsa que guarda o que foi
+desenhado): abas, diálogos, alteração não salva, busca, mouse, modo ASCII,
+terminal pequeno e as ações de cada aba. Para exercitar de verdade, use um
+PTY real e envie as teclas de função no formato do terminal (ex.: xterm —
+F2 = `ESC O Q`, F8 = `ESC [ 19 ~`).
 
 ## Convenções
 

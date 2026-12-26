@@ -4,6 +4,33 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.6.0] - 2026-12-26
+
+### Interface
+- **Tela de configuração (TUI) refeita no modelo da interface web**: cinco
+  abas — **Início** (situação do relay, números de 24 h, último envio, último
+  erro, exemplo de configuração das aplicações e atividade), **Contas**,
+  **Fila** (grupos Com falha / Aguardando / Enviando, tabela e detalhe com
+  erro e próxima tentativa), **Histórico** e **Ajuda**.
+- Funções F6–F12 por aba (Contas: Nova, Salvar, Validar, Enviar teste,
+  Excluir, Obter token, Importar .txt; Fila: Enviar pendentes, Tentar de
+  novo, Apagar mensagem, Limpar fila) com botões clicáveis, além de **1–5**
+  e F1–F5 para trocar de aba.
+- Exclusões e limpeza da fila agora pedem confirmação numa janela (Esc
+  cancela); sair ou trocar de conta com alteração pendente oferece
+  **Salvar / Descartar / Cancelar**.
+- Busca com **/** em Contas, Fila e Histórico, ajuda rápida com **?**,
+  formulário em seções com só os campos que valem para o provedor e dica
+  por campo, cores, mouse e modo ASCII (`EMAIL_RELAY_TUI_ASCII=1`).
+- A tela não repinta o terminal inteiro a cada quadro (sem piscar e sem
+  gasto de CPU/terminal), trata sequências de seta sem quebrar e desenha
+  sem resíduos ao trocar de aba.
+- `test_tui.py`: testes headless da TUI (tela falsa), incluídos no CI.
+
+### Corrigido
+- TUI antiga: cancelar a confirmação de exclusão ainda apagava a conta;
+  trocar o provedor de uma conta existente sobrescrevia o nome da conta.
+
 ## [1.5.0] - 2026-12-26
 
 ### Interface
