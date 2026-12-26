@@ -1,0 +1,67 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Vagner Fonseca <vagner@vagner.net.br>
+#
+# relay — atalho curto para o Email Relay, rodando sempre como o usuário do
+# serviço (emailrelay) e com o config de /etc. Pode ser chamado com ou sem
+# sudo; sem sudo, ele mesmo pede a senha.
+#
+#   relay                       abre a tela de configuração (aba Contas)
+#   relay ui                    idem
+#   relay validate [CONTA]      valida conexão e autenticação, sem enviar
+#   relay send-test [CONTA]     valida e envia um e-mail de teste
+#   relay status | list         escuta, contas e fila
+#   relay flush | purge | retry ID
+#   relay import-oauth2 ARQ.txt [--validate]
+#   relay web | web password …  comandos da interface web
+#   relay --help                ajuda completa (a mesma do main.py)
+#
+# Caminhos podem ser trocados para testes:
+#   EMAIL_RELAY_INSTALL_DIR, EMAIL_RELAY_CONFIG, EMAIL_RELAY_USER
+set -u
+
+INSTALL_DIR=${EMAIL_RELAY_INSTALL_DIR:-/opt/email-relay}
+CONFIG_FILE=${EMAIL_RELAY_CONFIG:-/etc/email-relay/config.json}
+SERVICE_USER=${EMAIL_RELAY_USER:-emailrelay}
+PY="${INSTALL_DIR}/.venv/bin/python"
+MAIN="${INSTALL_DIR}/main.py"
+
+die() { printf 'relay: %s\n' "$*" >&2; exit 1; }
+
+if [ "$#" -eq 0 ]; then
+    set -- ui
+fi
+
+[ -x "${PY}" ] || die "python não encontrado em ${PY} (instale com: sudo ./install.sh)"
+[ -f "${MAIN}" ] || die "main.py não encontrado em ${INSTALL_DIR}"
+
+# A tela (curses) precisa de terminal interativo.
+if { [ "$1" = "ui" ] || [ "$1" = "tui" ]; } && [ ! -t 0 ]; then
+    die "a tela precisa de um terminal interativo (rode direto no terminal, não por pipe)"
+fi
+
+# Mantém TERM (sudo limpa o ambiente) e o modo ASCII da TUI, se pedido.
+ENV_ARGS="EMAIL_RELAY_CONFIG=${CONFIG_FILE} TERM=${TERM:-xterm-256color}"
+if [ -n "${EMAIL_RELAY_TUI_ASCII:-}" ]; then
+    ENV_ARGS="${ENV_ARGS} EMAIL_RELAY_TUI_ASCII=${EMAIL_RELAY_TUI_ASCII}"
+fi
+
+# "web password" é o único comando que roda como root (grava no /etc).
+if [ "$1" = "web" ] && [ "${2:-}" != "password" ]; then
+    # shellcheck disable=SC2086
+    exec env ${ENV_ARGS} "${PY}" "${MAIN}" "$@"
+fi
+
+if [ "$(id -u)" -eq 0 ]; then
+    if command -v runuser >/dev/null 2>&1; then
+        # shellcheck disable=SC2086
+        exec runuser -u "${SERVICE_USER}" -- env ${ENV_ARGS} "${PY}" "${MAIN}" "$@"
+    fi
+    # "su -c CMD ARG0 ARG1…": os argumentos chegam intactos ao sh
+    # shellcheck disable=SC2086
+    exec su -s /bin/sh "${SERVICE_USER}" -c 'exec "$@"' relay env ${ENV_ARGS} "${PY}" "${MAIN}" "$@"
+fi
+
+command -v sudo >/dev/null 2>&1 || die "precisa ser root ou ter sudo para rodar como ${SERVICE_USER}"
+# shellcheck disable=SC2086
+exec sudo -u "${SERVICE_USER}" env ${ENV_ARGS} "${PY}" "${MAIN}" "$@"

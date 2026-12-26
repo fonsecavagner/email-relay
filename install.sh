@@ -126,7 +126,7 @@ install_code() {
     local f
     for f in main.py config.py relay.py tui.py login_guard.py test_e2e.py test_webui.py README.md \
              webui.py web_launcher.py sendmail_local.py mailq_local.py test_hardening.py \
-             test_fixes.py requirements.txt email-relay.service email-relay-web.service install.sh modelo-conta-oauth2.txt \
+             test_fixes.py test_tui.py requirements.txt email-relay.service email-relay-web.service install.sh modelo-conta-oauth2.txt \
              LICENSE CITATION.cff CONTRIBUTING.md SECURITY.md CHANGELOG.md \
              scripts/publish_site.sh; do
         if [ -f "${src_dir}/${f}" ]; then
@@ -137,6 +137,10 @@ install_code() {
     [ -f "${INSTALL_DIR}/sendmail_local.py" ] && chmod 0755 "${INSTALL_DIR}/sendmail_local.py" || true
     [ -f "${INSTALL_DIR}/mailq_local.py" ] && chmod 0755 "${INSTALL_DIR}/mailq_local.py" || true
     [ -f "${INSTALL_DIR}/web_launcher.py" ] && chmod 0755 "${INSTALL_DIR}/web_launcher.py" || true
+    if [ -f "${src_dir}/scripts/relay" ]; then
+        mkdir -p "${INSTALL_DIR}/scripts"
+        install -m 0755 "${src_dir}/scripts/relay" "${INSTALL_DIR}/scripts/relay"
+    fi
     if [ -f "${src_dir}/scripts/publish_site.sh" ]; then
         mkdir -p "${INSTALL_DIR}/scripts"
         install -m 0755 "${src_dir}/scripts/publish_site.sh" "${INSTALL_DIR}/scripts/publish_site.sh"
@@ -261,6 +265,10 @@ fi
 exec runuser -u ${SERVICE_USER} -- ${INSTALL_DIR}/.venv/bin/python ${INSTALL_DIR}/main.py "\$@"
 EOFW
     chmod 0755 /usr/local/sbin/email-relay
+    # atalho curto: `relay ui`, `relay validate CONTA`, ... (funciona com ou sem sudo)
+    if [ -f "${INSTALL_DIR}/scripts/relay" ]; then
+        install -m 0755 "${INSTALL_DIR}/scripts/relay" /usr/local/bin/relay
+    fi
 }
 
 # guarda o sendmail do Postfix (dpkg-divert) para o --uninstall devolver
@@ -633,6 +641,7 @@ do_uninstall() {
     fi
     rm -rf "${INSTALL_DIR}"
     log "Programa removido de ${INSTALL_DIR}."
+    rm -f /usr/local/sbin/email-relay /usr/local/bin/relay
     # Remove o shim de sendmail apenas se ele for o nosso (nao toca em Postfix real).
     if [ -L /usr/sbin/sendmail ] && [ "$(readlink /usr/sbin/sendmail)" = "/usr/local/sbin/sendmail-relay" ]; then
         rm -f /usr/sbin/sendmail /usr/local/sbin/sendmail-relay
@@ -642,7 +651,7 @@ do_uninstall() {
             mv /usr/sbin/sendmail.distrib /usr/sbin/sendmail
         fi
         [ -e /usr/sbin/sendmail ] || warn "Sem copia do sendmail original; rode: apt-get install --reinstall postfix"
-        rm -f /etc/mailutils/mailutils.conf /usr/local/sbin/email-relay
+        rm -f /etc/mailutils/mailutils.conf
         log "Shim sendmail local removido."
     fi
     # Remove o mailq local apenas se ele for o nosso (nao toca no do Postfix).
