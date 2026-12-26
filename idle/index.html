@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Avisa o servidor quando ha uso real da tela (mouse, teclado, toque). -->
+<script>
+(function () {
+  var page = window.parent.document;
+  var events = ["mousemove", "mousedown", "keydown", "wheel", "scroll", "touchstart"];
+  var pending = false, sentAt = 0;
+  function send(type, data) {
+    window.parent.postMessage(Object.assign({isStreamlitMessage: true, type: type}, data), "*");
+  }
+  function flush() {
+    if (pending && Date.now() - sentAt >= 10000) {
+      pending = false;
+      sentAt = Date.now();
+      send("streamlit:setComponentValue", {value: sentAt, dataType: "json"});
+    }
+  }
+  function mark() { pending = true; flush(); }
+  events.forEach(function (e) { page.addEventListener(e, mark, true); });
+  var timer = setInterval(flush, 2000);
+  window.addEventListener("pagehide", function () {
+    clearInterval(timer);
+    events.forEach(function (e) { page.removeEventListener(e, mark, true); });
+  });
+  send("streamlit:componentReady", {apiVersion: 1});
+  send("streamlit:setFrameHeight", {height: 0});
+})();
+</script>

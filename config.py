@@ -91,6 +91,7 @@ DEFAULT_DATA = {
     "aliases_file": "/etc/aliases",
     "drop_dir": "/var/spool/email-relay-drop",
     "web_password": "",            # hash scrypt (main.py web password)
+    "web_idle_minutes": 10,        # logout por inatividade na web
     "web_https": True,             # usa web.crt/web.key se existirem
     "accounts": [],
 }
@@ -204,6 +205,20 @@ def verify_password(password: str, stored: str) -> bool:
         return hmac.compare_digest(test.hex(), digest)
     except (ValueError, AttributeError):
         return False
+
+
+IDLE_CHOICES = (2, 5, 10, 15, 20)
+
+
+def idle_minutes(data: dict) -> int:
+    """Tempo de logout configurado; valor invalido cai no padrao (10)."""
+    value = data.get("web_idle_minutes")
+    return value if value in IDLE_CHOICES else 10
+
+
+def session_expired(last_seen: float, now: float, minutes: int) -> bool:
+    # 15 s de folga: o navegador avisa a atividade no maximo a cada 10 s
+    return now - last_seen > minutes * 60 + 15
 
 
 def merge_secrets(stored: dict, edited: dict) -> dict:

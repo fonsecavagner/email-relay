@@ -4,6 +4,12 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.4.0] - 2026-12-25
+
+### Adicionado
+- Logout por inatividade na web, configurável em Configurações: 2, 5, 10
+  (padrão), 15 ou 20 minutos.
+
 ## [1.3.0] - 2026-12-25
 
 ### Segurança

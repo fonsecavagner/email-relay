@@ -18,9 +18,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import streamlit as st  # noqa: E402
+import streamlit.components.v1 as components  # noqa: E402
 
 from config import (  # noqa: E402
-    OAUTH_TXT_TEMPLATE, PRESETS, PROVIDER_ORDER, PROVIDER_SHORT, ConfigStore,
+    IDLE_CHOICES, OAUTH_TXT_TEMPLATE, PRESETS, idle_minutes, session_expired, PROVIDER_ORDER, PROVIDER_SHORT, ConfigStore,
     account_from, account_problems, google_auth_url, google_exchange_code,
     hash_password, local_ipv4_addresses, merge_secrets, microsoft_device_check,
     microsoft_device_start, new_account, normalize_listen_host, parse_oauth2_txt,
@@ -33,6 +34,7 @@ SMTP_UNIT, WEB_UNIT = "email-relay.service", "email-relay-web.service"
 SECURITY = {"starttls": "STARTTLS", "ssl": "SSL/TLS", "none": "Nenhuma (sem criptografia)"}
 
 st.set_page_config(page_title="Email Relay", page_icon="✉️", layout="wide")
+activity = components.declare_component("idle", path=str(Path(__file__).resolve().parent / "idle"))
 
 
 @st.cache_resource
@@ -95,11 +97,30 @@ if not stored_hash:
     st.code("sudo email-relay web password", language="bash")
     st.stop()
 
+def check_idle() -> None:
+    """Encerra a sessão parada. Só o uso real da tela renova o prazo."""
+    now = time.time()
+    last = st.session_state.setdefault("last_seen", now)
+    if session_expired(last, now, idle_minutes(store.data)):
+        st.session_state.clear()
+        st.session_state["expired"] = True
+        st.rerun()
+    beat = st.session_state.get("activity")
+    if beat and beat != st.session_state.get("beat"):
+        st.session_state.update(beat=beat, last_seen=now)
+
+
+if st.session_state.get("auth") == stored_hash:
+    check_idle()
+
+
 # trocar a senha encerra as outras sessões
 if st.session_state.get("auth") != stored_hash:
     _, middle, _ = st.columns([1, 1, 1])
     with middle:
         st.title("✉️ Email Relay")
+        if st.session_state.get("expired"):
+            st.info("Sessão encerrada por inatividade. Entre de novo.")
         with st.form("login"):
             typed = st.text_input("Senha de administração", type="password")
             entered = st.form_submit_button("Entrar", type="primary", width="stretch")
@@ -109,7 +130,8 @@ if st.session_state.get("auth") != stored_hash:
             if len(failures) >= 5:
                 st.error("Muitas tentativas. Aguarde 5 minutos.")
             elif verify_password(typed, stored_hash):
-                st.session_state["auth"] = stored_hash
+                st.session_state.pop("expired", None)
+                st.session_state.update(auth=stored_hash, last_seen=time.time())
                 st.rerun()
             else:
                 failures.append(time.time())
@@ -161,6 +183,16 @@ title.title("✉️ Email Relay")
 if leave.button("Sair", width="stretch"):
     st.session_state.clear()
     st.rerun()
+
+
+@st.fragment(run_every=5)
+def idle_watch() -> None:
+    store.reload_if_changed()
+    check_idle()
+    activity(key="activity", default=0)
+
+
+idle_watch()
 
 
 # ---------------------------------------------------------------------------
@@ -455,6 +487,14 @@ def settings_tab() -> None:
         options = list(scopes) + ([current] if current not in scopes else [])
         return column.selectbox(label, options, options.index(current),
                                 format_func=lambda h: scopes.get(h, h), key=field)
+
+    st.subheader("Sessão")
+    current = idle_minutes(data)
+    minutes = st.selectbox("Sair após ficar sem usar a tela por", IDLE_CHOICES, IDLE_CHOICES.index(current),
+                           format_func=lambda m: f"{m} minutos", key="idle-minutes")
+    if minutes != current:
+        store.update_settings(web_idle_minutes=minutes)
+        done(f"Logout após {minutes} minutos sem uso")
 
     with st.form("settings"):
         st.subheader("Rede")

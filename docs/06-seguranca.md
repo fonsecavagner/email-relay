@@ -44,6 +44,12 @@ e operar a fila. Portanto:
   usuário de serviço. Não há outro comando liberado; remova o arquivo se
   não quiser esse controle pela tela.
 
+### Logout por inatividade
+
+Em **Configurações > Sessão**, escolha 2, 5, 10 (padrão), 15 ou 20 minutos
+(`web_idle_minutes` no config.json). Contam mouse, teclado e toque; a atualização
+automática do painel não renova o prazo.
+
 ## Segredos em repouso
 
 - Senhas, client secrets e refresh tokens são gravados no `config.json`

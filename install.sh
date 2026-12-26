@@ -137,6 +137,8 @@ install_code() {
     [ -f "${INSTALL_DIR}/sendmail_local.py" ] && chmod 0755 "${INSTALL_DIR}/sendmail_local.py" || true
     [ -f "${INSTALL_DIR}/mailq_local.py" ] && chmod 0755 "${INSTALL_DIR}/mailq_local.py" || true
     [ -f "${INSTALL_DIR}/web_launcher.py" ] && chmod 0755 "${INSTALL_DIR}/web_launcher.py" || true
+    rm -rf "${INSTALL_DIR}/idle"
+    cp -r "${src_dir}/idle" "${INSTALL_DIR}/idle"
     # documentacao e licenca acompanham a instalacao
     if [ -d "${src_dir}/docs" ]; then
         rm -rf "${INSTALL_DIR}/docs"

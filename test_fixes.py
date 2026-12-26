@@ -135,6 +135,12 @@ class Security(Base):
         self.assertTrue(verify_password("uma-senha-boa", hashed))
         self.assertFalse(verify_password("errada", hashed))
 
+    def test_idle_logout(self):
+        self.assertEqual(config.idle_minutes({"web_idle_minutes": 2}), 2)
+        self.assertEqual(config.idle_minutes({"web_idle_minutes": 999}), 10)
+        self.assertFalse(config.session_expired(0, 120, 2))
+        self.assertTrue(config.session_expired(0, 136, 2))
+
     def test_networks(self):
         nets = config.DEFAULT_DATA["allowed_networks"]
         self.assertTrue(relay.client_allowed("172.16.0.10", nets))
