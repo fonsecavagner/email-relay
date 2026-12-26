@@ -358,27 +358,63 @@ class SecretStore:
                     "Rode: pip install -r requirements.txt"
                 ) from exc
             if self.key_path.exists():
-                key = self.key_path.read_bytes().strip()
+                key = self._read_key_settled()
             else:
-                self.key_path.parent.mkdir(parents=True, exist_ok=True)
-                key = Fernet.generate_key()
-                try:
-                    fd = os.open(self.key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                except FileExistsError:
-                    # daemon e web (ou CLI) criando a chave ao mesmo tempo:
-                    # quem ganhou a corrida define a chave; usamos a dele.
-                    key = self.key_path.read_bytes().strip()
-                else:
-                    try:
-                        os.write(fd, key)
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
-                    inherit_owner(self.key_path)
-            if len(key) < 32:
-                raise RuntimeError(f"Chave inválida em {self.key_path} (esperado Fernet de 44 bytes).")
+                key = self._create_key(Fernet.generate_key())
             self._fernet = Fernet(key)
         return self._fernet
+
+    def _read_key_settled(self, timeout=5.0) -> bytes:
+        """Le a chave, esperando ela terminar de ser gravada por outro processo.
+
+        Daemon, web e CLI podem criar a chave ao mesmo tempo. A publicação é
+        atômica (hard link), mas em sistemas de arquivo sem hard link há uma
+        janela em que o arquivo existe vazio; aqui ela é absorvida.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            key = self.key_path.read_bytes().strip()
+            if len(key) >= 32:
+                return key
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Chave inválida em {self.key_path} (esperado Fernet de 44 bytes).")
+            time.sleep(0.02)
+
+    def _create_key(self, key: bytes) -> bytes:
+        """Cria a chave sem nunca deixar um arquivo meio-gravado no destino."""
+        self.key_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.key_path.with_name(f".{self.key_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            try:
+                os.write(fd, key)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            inherit_owner(tmp)
+            try:
+                os.link(tmp, self.key_path)  # atômico; FileExistsError = outro ganhou
+            except FileExistsError:
+                return self._read_key_settled()
+            except OSError:
+                # FS sem hard link: O_EXCL + gravação direta; quem perder a
+                # corrida espera o outro terminar de gravar (_read_key_settled).
+                try:
+                    fd2 = os.open(self.key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    return self._read_key_settled()
+                try:
+                    os.write(fd2, key)
+                    os.fsync(fd2)
+                finally:
+                    os.close(fd2)
+                inherit_owner(self.key_path)
+            return key
+        finally:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
     def encrypt(self, plain: str) -> str:
         if not plain:

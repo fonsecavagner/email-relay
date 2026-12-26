@@ -32,7 +32,8 @@ o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
   worker rodando à toa) e fila de conexões pendentes de 5 para 128.
 - Worker com espera progressiva (até 30 s) em erro repetido; limitador de
   taxa remove IPs inativos da memória.
-- Criação da `secret.key` à prova de corrida entre daemon, web e CLI.
+- Criação da `secret.key` atômica (hard link) e à prova de corrida entre
+  daemon, web e CLI; ninguém lê chave meio-gravada.
 - Conexão ao provedor com prazo total e no máximo 8 endereços tentados
   (antes: N endereços × timeout).
 

@@ -158,23 +158,35 @@ class SecretKeyTests(unittest.TestCase):
         cipher = winner.encrypt("x")            # cria a chave
         original = (tmp / "secret.key").read_bytes()
         (tmp / "secret.key").unlink()           # "outro processo" ainda não tem a chave em disco
-        real_open = os.open
-        fired = []
-
-        def racing_open(path, flags, mode=0o777, *a, **kw):
-            # Simula o outro processo ganhando a corrida entre exists() e open()
-            if str(path).endswith("secret.key") and not fired:
-                fired.append(True)
-                fd = real_open(path, os.O_WRONLY | os.O_CREAT, 0o600)
-                os.write(fd, original)
-                os.close(fd)
-                raise FileExistsError(path)
-            return real_open(path, flags, mode, *a, **kw)
+        def racing_link(src, dst, **kw):
+            # Simula o outro processo ganhando a corrida entre exists() e link():
+            # ele já criou o destino com a chave dele.
+            with open(dst, "xb") as fh:
+                fh.write(original)
+            raise FileExistsError(dst)
 
         loser = SecretStore(tmp / "secret.key")
-        with mock.patch("os.open", side_effect=racing_open):
+        with mock.patch("os.link", side_effect=racing_link):
             self.assertEqual(loser.decrypt(cipher), "x")
-        self.assertTrue(fired)
+        self.assertEqual((tmp / "secret.key").read_bytes(), original)
+
+    def test_reader_waits_for_half_written_key(self):
+        # FS sem hard link: o arquivo existe vazio por um instante
+        tmp = Path(tempfile.mkdtemp(prefix="er-key-"))
+        winner = SecretStore(tmp / "secret.key")
+        cipher = winner.encrypt("y")
+        key_bytes = (tmp / "secret.key").read_bytes()
+        (tmp / "secret.key").write_bytes(b"")
+
+        def fill_later():
+            time.sleep(0.2)
+            (tmp / "secret.key").write_bytes(key_bytes)
+
+        threading.Thread(target=fill_later, daemon=True).start()
+        loser = SecretStore(tmp / "secret.key")
+        self.assertEqual(loser.decrypt(cipher), "y")
+        leftovers = [p for p in tmp.iterdir() if p.name.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
 
 
 class NetworkLimitTests(unittest.TestCase):
