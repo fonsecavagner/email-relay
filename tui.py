@@ -34,9 +34,12 @@ import os
 import select
 import socket
 import sys
+import textwrap
 import threading
 import time
 from datetime import datetime
+
+from i18n import translator_for
 
 from config import (
     PRESETS,
@@ -57,9 +60,16 @@ from config import (
     validate_account,
 )
 
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.7.0"
 GOOGLE_REDIRECT = "http://localhost:53682/"
 MIN_H, MIN_W = 20, 72
+_translator = None
+
+
+def t(text, **kw):
+    """Traduz texto pt-BR; antes do RelayTUI inicializar, mantém o original."""
+    return _translator.tr(text, **kw) if _translator is not None else str(text)
+
 
 SECURITY_ORDER = ["starttls", "ssl", "none"]
 SECURITY_LABEL = {"starttls": "STARTTLS", "ssl": "SSL/TLS", "none": "Sem criptografia"}
@@ -119,6 +129,7 @@ ALL_FIELDS = [
     Field("enabled", "Conta ativa", "bool", "Opções", "Contas pausadas não enviam."),
     Field("is_default", "Conta padrão", "bool", "Opções", "Usada quando o remetente não casa com nenhuma conta."),
 ]
+_FIELD_ORIGINALS = copy.deepcopy(ALL_FIELDS)
 EDIT_KEYS = [f.key for f in ALL_FIELDS]
 SECTIONS = ["Conexão", "Identificação", "Autenticação", "Opções"]
 
@@ -173,6 +184,25 @@ def account_state(acc_stored, acc_plain):
     return "ok", "ativa"
 
 
+_PROVIDER_LABELS = {}
+_ACCOUNT_STATE_LABELS = {}
+_ACCOUNT_PROBLEM_LABELS = {}
+_CONFIG_MESSAGE_LABELS = {}
+
+
+def _provider_label(provider):
+    return _PROVIDER_LABELS.get(provider, str(provider))
+
+
+def _problem_text(problem):
+    return _ACCOUNT_PROBLEM_LABELS.get(problem, str(problem))
+
+
+def _config_message(text):
+    """Traduz só frases fixas da camada de config, não exceções internas."""
+    return _CONFIG_MESSAGE_LABELS.get(text, text)
+
+
 def cycle(order, current, step):
     if current not in order:
         return order[0]
@@ -218,7 +248,65 @@ class RelayTUI:
     def __init__(self, store: ConfigStore, *, spool_factory=None, smtp_probe=None,
                  validate_fn=None, ms_start=None, ms_poll=None, google_url=None,
                  google_exchange=None, import_fn=None, clock=time.time):
+        global _translator
+        _translator = self.t = translator_for(store.path, store.data)
+        global _PROVIDER_LABELS, _ACCOUNT_STATE_LABELS
+        global _ACCOUNT_PROBLEM_LABELS, _CONFIG_MESSAGE_LABELS
+        _PROVIDER_LABELS = {
+            "microsoft365": t("Microsoft 365"), "google": t("Google"), "custom": t("Personalizado"),
+        }
+        global _SECURITY_LABELS, _AUTH_LABELS, _SECTION_LABELS
+        _SECURITY_LABELS = {
+            "starttls": t("STARTTLS"), "ssl": t("SSL/TLS"), "none": t("Sem criptografia"),
+        }
+        _AUTH_LABELS = {"oauth2": t("OAuth2 (token)"), "password": t("Senha")}
+        _SECTION_LABELS = {
+            "Conexão": t("Conexão"), "Identificação": t("Identificação"),
+            "Autenticação": t("Autenticação"), "Opções": t("Opções"),
+        }
+        _ACCOUNT_STATE_LABELS = {
+            "ativa": t("ativa"), "incompleta": t("incompleta"), "pausada": t("pausada"),
+            "não salva": t("não salva"),
+        }
+        _ACCOUNT_PROBLEM_LABELS = {
+            "Servidor SMTP (host) vazio.": t("Servidor SMTP (host) vazio."),
+            "Porta inválida (use 1-65535).": t("Porta inválida (use 1-65535)."),
+            "Usuário vazio.": t("Usuário vazio."),
+            "Client ID vazio (OAuth2).": t("Client ID vazio (OAuth2)."),
+            "Refresh token vazio (OAuth2).": t("Refresh token vazio (OAuth2)."),
+            "Client secret vazio (o Google exige).": t("Client secret vazio (o Google exige)."),
+            "Senha vazia.": t("Senha vazia."),
+        }
+        _CONFIG_MESSAGE_LABELS = {
+            "Configuração incompleta:": t("Configuração incompleta:"),
+        }
+        _CONFIG_MESSAGE_LABELS.update(_ACCOUNT_PROBLEM_LABELS)
+        TABS[:] = [("home", t("Início")), ("accounts", t("Contas")), ("queue", t("Fila")),
+                   ("history", t("Histórico")), ("help", t("Ajuda"))]
+        QUEUE_GROUPS[:] = [("dead", t("Com falha")), ("new", t("Aguardando")), ("cur", t("Enviando"))]
+        for key, label, section, hint in [
+            ("provider", t("Provedor"), t("Conexão"), t("Escolher o provedor preenche servidor, porta e segurança.")),
+            ("host", t("Servidor SMTP"), t("Conexão"), t("Ex.: smtp.office365.com")),
+            ("port", t("Porta"), t("Conexão"), t("587 (STARTTLS) · 465 (SSL/TLS) · 25 (sem criptografia)")),
+            ("security", t("Segurança"), t("Conexão"), t("STARTTLS: começa em claro e sobe para TLS. SSL/TLS: TLS desde o início.")),
+            ("verify_tls", t("Verificar certificado TLS"), t("Conexão"), t("Desligue só em servidor interno com certificado próprio.")),
+            ("name", t("Nome da conta"), t("Identificação"), t("Como a conta aparece na lista. Ex.: Trabalho, Financeiro.")),
+            ("username", t("E-mail da caixa"), t("Identificação"), t("A conta que autentica no provedor.")),
+            ("from_address", t("Remetente (From)"), t("Identificação"), t("Deixe vazio para usar o e-mail da caixa.")),
+            ("auth_method", t("Autenticação"), t("Autenticação"), t("OAuth2 (recomendado para Microsoft 365 e Google) ou Senha.")),
+            ("client_id", t("Client ID"), t("Autenticação"), t("ID do aplicativo registrado (Azure AD / Google Cloud Console).")),
+            ("tenant", t("Tenant Microsoft"), t("Autenticação"), t("'common', o domínio (contoso.onmicrosoft.com) ou o ID do tenant.")),
+            ("client_secret", t("Client Secret"), t("Autenticação"), t("O Google exige o Client Secret.")),
+            ("refresh_token", t("Refresh token"), t("Autenticação"), t("Use F11 Obter token (Microsoft/Google) ou F12 Importar .txt.")),
+            ("password", t("Senha / senha de app"), t("Autenticação"), t("Google: Senha de app (com verificação em 2 etapas). M365: SMTP AUTH habilitado.")),
+            ("timeout", t("Timeout (seg)"), t("Opções"), t("Tempo máximo para falar com o servidor SMTP.")),
+            ("enabled", t("Conta ativa"), t("Opções"), t("Contas pausadas não enviam.")),
+            ("is_default", t("Conta padrão"), t("Opções"), t("Usada quando o remetente não casa com nenhuma conta.")),
+        ]:
+            field = next(f for f in ALL_FIELDS if f.key == key)
+            field.label, field.section, field.hint = label, section, hint
         self.store = store
+        self.field_hint_fallback = t("Tab muda de área · ↑↓ próximo campo · F7 Salvar · F8 Validar · F9 Enviar teste")
         self.spool_factory = spool_factory or default_spool
         self.smtp_probe = smtp_probe or default_smtp_probe
         self.validate_fn = validate_fn or validate_account
@@ -249,7 +337,7 @@ class RelayTUI:
         self.cursor = 0
         self.regions = []  # (y1, y2, x1, x2, kind, data) para o mouse
         self.log_lines = []
-        self.status = "Bem-vindo! F6 cria uma conta; 1 Início mostra a situação do relay."
+        self.status = t("Bem-vindo! F6 cria uma conta; 1 Início mostra a situação do relay.")
         self.status_kind = "info"  # info|ok|err|warn
         self.busy = False
         self.busy_label = ""
@@ -279,6 +367,7 @@ class RelayTUI:
     # estado geral
     # ------------------------------------------------------------------
     def _log(self, line):
+        line = _config_message(line)
         self.log_lines.append(f"{datetime.now().strftime('%H:%M:%S')}  {line}")
         self.log_lines = self.log_lines[-200:]
 
@@ -303,7 +392,7 @@ class RelayTUI:
         if before != after:
             self.sel = min(self.sel, len(self.store.accounts))
             self._load_selection(self.sel, quiet=True)
-            self._set_status("O config.json mudou fora desta tela; contas recarregadas.", "warn")
+            self._set_status(t("O config.json mudou fora desta tela; contas recarregadas."), "warn")
 
     # ------------------------------------------------------------------
     # contas
@@ -314,12 +403,12 @@ class RelayTUI:
         term = self.accounts_search.lower()
         for idx, stored in enumerate(self.store.accounts):
             plain = self.store.decrypted(stored)
-            label = stored.get("name") or stored.get("username") or "(sem nome)"
+            label = stored.get("name") or stored.get("username") or t("(sem nome)")
             sym, state = account_state(stored, plain)
             hay = " ".join([label, stored.get("username") or "", stored.get("provider") or "", state]).lower()
             if term and term not in hay:
                 continue
-            rows.append(("account", idx, label, sym, state))
+            rows.append(("account", idx, label, sym, _ACCOUNT_STATE_LABELS.get(state, state)))
         return rows
 
     def _load_selection(self, sel, quiet=False):
@@ -337,7 +426,7 @@ class RelayTUI:
             self.editing["is_default"] = not n
             self.editing_id = None
             if not quiet and n:
-                self._set_status("Nova conta: preencha os campos e use F7 Salvar.")
+                self._set_status(t("Nova conta: preencha os campos e use F7 Salvar."))
         self._snap = snapshot(self.editing)
         self.field_idx = 0
         self.cursor = 0
@@ -361,11 +450,12 @@ class RelayTUI:
         self.editing = None
         self._load_selection(self.sel, quiet=True)
 
-    def _guard(self, fn, what="esta conta"):
+    def _guard(self, fn, what=None):
         """Executa fn; se houver alteração não salva, pergunta antes."""
         if not self.dirty():
             fn()
             return
+        what = t("esta conta") if what is None else what
 
         def decide(result):
             if result == "save":
@@ -377,9 +467,9 @@ class RelayTUI:
                 fn()
 
         self._open_dialog(
-            "Alterações não salvas",
-            [f"Há mudanças em {what} que ainda não foram salvas."],
-            [("Salvar", "save", "ok"), ("Descartar", "discard", "danger"), ("Cancelar", "cancel", "plain")],
+            t("Alterações não salvas"),
+            [t("Há mudanças em {what} que ainda não foram salvas.", what=what)],
+            [(t("Salvar"), "save", "ok"), (t("Descartar"), "discard", "danger"), (t("Cancelar"), "cancel", "plain")],
             decide,
         )
 
@@ -395,14 +485,14 @@ class RelayTUI:
         self._select_row(len(self.store.accounts))
         self.focus = FOCUS_BODY
         self.part = "fields"
-        self._set_status("Nova conta: preencha os campos e use F7 Salvar.")
+        self._set_status(t("Nova conta: preencha os campos e use F7 Salvar."))
 
     def _do_save(self):
         acc = normalize_account(copy.deepcopy(self.editing))
         try:
             self.store.persist_account(acc)
         except Exception as exc:  # noqa: BLE001
-            self._set_status(f"ERRO ao salvar: {exc}", "err")
+            self._set_status(t('ERRO ao salvar: {error}', error=exc), "err")
             return
         ids = [a.get("id") for a in self.store.accounts]
         self.sel = ids.index(acc.get("id")) if acc.get("id") in ids else max(0, len(ids) - 1)
@@ -410,16 +500,17 @@ class RelayTUI:
         self._load_selection(self.sel, quiet=True)
         problems = account_problems(acc)
         if problems:
-            self._set_status("Conta salva, mas falta preencher: " + " ".join(problems), "warn")
+            self._set_status(t("Conta salva, mas falta preencher: {problems}",
+                               problems=" ".join(_problem_text(p) for p in problems)), "warn")
         else:
-            self._set_status("Conta salva com os segredos criptografados.", "ok")
+            self._set_status(t("Conta salva com os segredos criptografados."), "ok")
 
     def _request_delete(self):
         acc_id = self.editing_id
         if not acc_id or self.store.get(acc_id) is None:
-            self._set_status("Esta conta ainda não foi salva; nada a excluir.", "err")
+            self._set_status(t("Esta conta ainda não foi salva; nada a excluir."), "err")
             return
-        label = self.editing.get("name") or self.editing.get("username") or "esta conta"
+        label = self.editing.get("name") or self.editing.get("username") or t("esta conta")
 
         def really(result):
             if result != "yes":
@@ -427,15 +518,15 @@ class RelayTUI:
             self.store.delete_account(acc_id)
             self.editing = None
             self._load_selection(max(0, self.sel - 1), quiet=True)
-            self._set_status(f"Conta excluída: {label}.", "ok")
+            self._set_status(t('Conta excluída: {label}.', label=label), "ok")
 
-        self._open_dialog("Excluir conta",
-                          [f"Excluir \"{label}\"?", "Mensagens já na fila continuam sendo entregues."],
-                          [("Excluir", "yes", "danger"), ("Cancelar", "cancel", "plain")], really)
+        self._open_dialog(t("Excluir conta"),
+                          [t('Excluir "{label}"?', label=label), t("Mensagens já na fila continuam sendo entregues.")],
+                          [(t("Excluir"), "yes", "danger"), (t("Cancelar"), "cancel", "plain")], really)
 
     def _start_thread(self, target, kind, label):
         if self.busy:
-            self._set_status("Aguarde a operação em andamento terminar.", "err")
+            self._set_status(t("Aguarde a operação em andamento terminar."), "err")
             return False
         self.busy = True
         self.busy_label = label
@@ -447,7 +538,8 @@ class RelayTUI:
                 target()
             except Exception as exc:  # noqa: BLE001 - surpresa não derruba a tela
                 self.thread_result = {"kind": kind, "ok": False,
-                                      "lines": [f"ERRO: {type(exc).__name__}: {exc}"]}
+                                      "lines": [t("ERRO: {error_type}: {error}",
+                                                  error_type=type(exc).__name__, error=exc)]}
             finally:
                 self.busy = False
 
@@ -457,18 +549,18 @@ class RelayTUI:
     def _do_validate(self, send_test):
         acc = normalize_account(copy.deepcopy(self.editing))
         if not acc.get("host"):
-            self._set_status("Preencha o Servidor SMTP antes de validar.", "err")
+            self._set_status(t("Preencha o Servidor SMTP antes de validar."), "err")
             self._jump_field("host")
             return
         recipient = None
         if send_test:
             recipient = account_from(acc)
             if "@" not in recipient:
-                self._set_status("Para 'Enviar teste', defina o E-mail da caixa ou o Remetente.", "err")
+                self._set_status(t("Para 'Enviar teste', defina o E-mail da caixa ou o Remetente."), "err")
                 self._jump_field("username")
                 return
         acc_id = acc.get("id")
-        label = "Enviando teste…" if send_test else "Validando (conectando no provedor)…"
+        label = t("Enviando teste…") if send_test else t("Validando (conectando no provedor)…")
 
         def work():
             ok, lines = self.validate_fn(
@@ -483,14 +575,14 @@ class RelayTUI:
         acc = normalize_account(copy.deepcopy(self.editing))
         provider = acc.get("provider")
         if not _is_oauth(acc):
-            self._set_status("Defina Autenticação = OAuth2 antes de obter o token.", "err")
+            self._set_status(t("Defina Autenticação = OAuth2 antes de obter o token."), "err")
             self._jump_field("auth_method")
             return
         if acc.get("id"):
-            self._set_status("Salve a conta (F7) antes de obter o token, para o token ficar guardado.", "warn")
+            self._set_status(t("Salve a conta (F7) antes de obter o token, para o token ficar guardado."), "warn")
         client_id = acc.get("client_id")
         if not client_id:
-            self._set_status("Preencha o Client ID antes de obter o token.", "err")
+            self._set_status(t("Preencha o Client ID antes de obter o token."), "err")
             self._jump_field("client_id")
             return
         tenant = acc.get("tenant") or "common"
@@ -498,7 +590,7 @@ class RelayTUI:
             try:
                 info = self.ms_start(client_id, tenant=tenant)
             except Exception as exc:  # noqa: BLE001
-                self._set_status(f"ERRO ao iniciar o fluxo Microsoft: {exc}", "err")
+                self._set_status(t('ERRO ao iniciar o fluxo Microsoft: {error}', error=exc), "err")
                 return
             url = info.get("verification_uri") or "https://microsoft.com/devicelogin"
             code = info.get("user_code") or "?"
@@ -508,21 +600,21 @@ class RelayTUI:
 
             def work():
                 def on_wait(seconds):
-                    self._log(f"Aguardando autorização no navegador… (nova tentativa em {seconds}s)")
+                    self._log(t('Aguardando autorização no navegador… (nova tentativa em {seconds}s)', seconds=seconds))
 
                 resp = self.ms_poll(client_id, device_code, tenant=tenant, interval=interval,
                                     timeout_s=min(expires, 900), on_wait=on_wait)
                 self.thread_result = {"kind": "oauth", "ok": True,
-                                      "lines": ["Autorização Microsoft concluída."],
+                                      "lines": [t("Autorização Microsoft concluída.")],
                                       "refresh_token": resp.get("refresh_token", "")}
 
-            if self._start_thread(work, "oauth", f"Aguardando autorização na web… código {code}"):
+            if self._start_thread(work, "oauth", t('Aguardando autorização na web… código {code}', code=code)):
                 self._open_dialog(
-                    "Microsoft 365 — autorizar",
-                    ["1. Abra no navegador:", f"   {url}",
-                     "2. Digite o código:", f"   {code}",
-                     "", "A tela conclui sozinha quando você autorizar."],
-                    [("Continuar esperando", "ok", "ok")],
+                    t("Microsoft 365 — autorizar"),
+                    [t("1. Abra no navegador:"), t('   {url}', url=url),
+                     t("2. Digite o código:"), t('   {code}', code=code),
+                     "", t("A tela conclui sozinha quando você autorizar.")],
+                    [(t("Continuar esperando"), "ok", "ok")],
                     lambda _r: None, allow_escape=False,
                 )
         elif provider == "google":
@@ -534,20 +626,20 @@ class RelayTUI:
                 code = parse_qs(urlparse(text).query).get("code", [text])[0]
                 self._finish_google_code(acc, code)
 
-            self._open_prompt("Cole a URL completa de redirecionamento (ou só o código)",
-                              "", got, pre_lines=["Google — autorizar",
-                                                  "1. Abra no navegador:", url,
-                                                  "2. Autorize; o navegador abre localhost (página vazia é normal).",
-                                                  "3. Copie o endereço inteiro da barra e cole aqui (Enter)."])
+            self._open_prompt(t("Cole a URL completa de redirecionamento (ou só o código)"),
+                              "", got, pre_lines=[t("Google — autorizar"),
+                                                  t("1. Abra no navegador:"), url,
+                                                  t("2. Autorize; o navegador abre localhost (página vazia é normal)."),
+                                                  t("3. Copie o endereço inteiro da barra e cole aqui (Enter).")])
         else:
-            self._set_status("Obtenção automática de token vale para Microsoft 365 e Google. "
-                             "Para provedor personalizado, cole o Refresh token no campo.", "err")
+            self._set_status(t("Obtenção automática de token vale para Microsoft 365 e Google. "
+                               "Para provedor personalizado, cole o Refresh token no campo."), "err")
 
     def _finish_google_code(self, acc, code):
         client_id = acc.get("client_id") or ""
         client_secret = acc.get("client_secret") or ""
         if not client_secret:
-            self._set_status("O Google exige o Client Secret para trocar o código por token.", "err")
+            self._set_status(t("O Google exige o Client Secret para trocar o código por token."), "err")
             self._jump_field("client_secret")
             return
 
@@ -556,25 +648,25 @@ class RelayTUI:
             token = resp.get("refresh_token") or ""
             if not token:
                 self.thread_result = {"kind": "oauth", "ok": False,
-                                      "lines": ["O Google não devolveu refresh_token. Revogue o acesso em "
-                                                "myaccount.google.com/permissions e tente de novo."]}
+                                      "lines": [t("O Google não devolveu refresh_token. Revogue o acesso em "
+                                                  "myaccount.google.com/permissions e tente de novo.")]}
                 return
             self.thread_result = {"kind": "oauth", "ok": True,
-                                  "lines": ["Autorização Google concluída."], "refresh_token": token}
+                                  "lines": [t("Autorização Google concluída.")], "refresh_token": token}
 
-        self._start_thread(work, "oauth", "Trocando o código pelo refresh token…")
+        self._start_thread(work, "oauth", t("Trocando o código pelo refresh token…"))
 
     def _do_import_prompt(self):
-        self._open_prompt("Caminho do arquivo .txt OAuth2",
+        self._open_prompt(t("Caminho do arquivo .txt OAuth2"),
                           "", self._finish_import_path,
-                          pre_lines=["Importar conta OAuth2 de um arquivo .txt",
-                                     "Modelo: python3 main.py oauth2-template"])
+                          pre_lines=[t("Importar conta OAuth2 de um arquivo .txt"),
+                                     t("Modelo: python3 main.py oauth2-template")])
 
     def _finish_import_path(self, path_text):
         try:
             acc = self.import_fn(path_text)
         except (ValueError, FileNotFoundError, OSError) as exc:
-            self._set_status(f"ERRO ao ler o .txt: {exc}", "err")
+            self._set_status(t('ERRO ao ler o .txt: {error}', error=exc), "err")
             return
         for idx, stored in enumerate(self.store.accounts):
             if (stored.get("provider") == acc.get("provider")
@@ -589,13 +681,14 @@ class RelayTUI:
         try:
             self.store.persist_account(acc)
         except Exception as exc:  # noqa: BLE001
-            self._set_status(f"ERRO ao salvar a conta importada: {exc}", "err")
+            self._set_status(t('ERRO ao salvar a conta importada: {error}', error=exc), "err")
             return
         self.editing = None
         self._load_selection(self.sel, quiet=True)
-        self._set_status(f"Conta importada: {acc.get('name') or acc.get('username')} "
-                         f"[{PROVIDER_SHORT.get(acc.get('provider'), acc.get('provider'))}]. "
-                         "Apague o .txt depois de validar.", "ok")
+        self._set_status(t("Conta importada: {account} [{provider}]. "
+                           "Apague o .txt depois de validar.",
+                           account=acc.get('name') or acc.get('username'),
+                           provider=_provider_label(acc.get('provider'))), "ok")
 
     def _poll_thread_result(self):
         result = self.thread_result
@@ -608,15 +701,15 @@ class RelayTUI:
             self.dialog = None
         if result.get("refresh_token"):
             self.editing["refresh_token"] = result["refresh_token"]
-            self._set_status("Refresh token obtido e preenchido. Use F7 Salvar para gravar.", "ok")
+            self._set_status(t("Refresh token obtido e preenchido. Use F7 Salvar para gravar."), "ok")
         elif result.get("kind") == "validate":
             if result.get("ok"):
-                self._set_status("Validação OK: conexão e login funcionaram." if not result.get("test")
-                                 else "Teste enviado! Confira a caixa de destino.", "ok")
+                self._set_status(t("Validação OK: conexão e login funcionaram.") if not result.get("test")
+                                 else t("Teste enviado! Confira a caixa de destino."), "ok")
             else:
-                self._set_status("Validação falhou. Veja o motivo na aba Fila/Atividade ou na lista acima.", "err")
+                self._set_status(t("Validação falhou. Veja o motivo na aba Fila/Atividade ou na lista acima."), "err")
         elif not result.get("ok"):
-            self._set_status("Operação falhou.", "err")
+            self._set_status(t("Operação falhou."), "err")
 
     # ------------------------------------------------------------------
     # fila / histórico
@@ -663,30 +756,30 @@ class RelayTUI:
     def _do_flush(self):
         sp = self._spool()
         if sp is None:
-            self._set_status("Sem acesso à fila (permissão do spool).", "err")
+            self._set_status(t("Sem acesso à fila (permissão do spool)."), "err")
             return
         n = self._safe_call(sp.flush_due)
         self._invalidate()
-        self._set_status(f"{n or 0} mensagem(ns) liberada(s). O worker entrega em instantes.", "ok")
+        self._set_status(t('{n} mensagem(ns) liberada(s). O worker entrega em instantes.', n=n or 0), "ok")
 
     def _do_retry(self):
         meta = self._selected_message()
         sp = self._spool()
         if not meta or sp is None:
-            self._set_status("Selecione uma mensagem com falha ou aguardando.", "err")
+            self._set_status(t("Selecione uma mensagem com falha ou aguardando."), "err")
             return
         ok = self._safe_call(lambda: sp.retry_now(meta["id"]))
         self._invalidate()
         if ok:
-            self._set_status("Mensagem reenfileirada: o envio tenta de novo agora.", "ok")
+            self._set_status(t("Mensagem reenfileirada: o envio tenta de novo agora."), "ok")
         else:
-            self._set_status("A mensagem já saiu desta pasta.", "warn")
+            self._set_status(t("A mensagem já saiu desta pasta."), "warn")
 
     def _request_delete_msg(self):
         meta = self._selected_message()
         sp = self._spool()
         if not meta or sp is None:
-            self._set_status("Selecione uma mensagem para apagar.", "err")
+            self._set_status(t("Selecione uma mensagem para apagar."), "err")
             return
         sub = QUEUE_GROUPS[self.queue_group][0]
         to = ", ".join(meta.get("rcpts", []))
@@ -696,11 +789,11 @@ class RelayTUI:
                 return
             self._safe_call(lambda: sp.discard(meta["id"], sub))
             self._invalidate()
-            self._set_status(f"Mensagem para {to} apagada (não será entregue).", "ok")
+            self._set_status(t('Mensagem para {to} apagada (não será entregue).', to=to), "ok")
 
-        self._open_dialog("Apagar mensagem", [f"Para: {to}", f"Assunto: {meta.get('subject') or '(sem assunto)'}",
-                                              "Ela não será entregue."],
-                          [("Apagar", "yes", "danger"), ("Cancelar", "cancel", "plain")], really)
+        self._open_dialog(t("Apagar mensagem"), [t('Para: {to}', to=to), t("Assunto: {subject}", subject=meta.get("subject") or t("(sem assunto)")),
+                                              t("Ela não será entregue.")],
+                          [(t("Apagar"), "yes", "danger"), (t("Cancelar"), "cancel", "plain")], really)
 
     def _request_purge(self):
         def decide(result):
@@ -710,12 +803,12 @@ class RelayTUI:
             which = ("dead",) if result == "dead" else ("new", "dead")
             removed = self._safe_call(lambda: sp.purge(which)) or 0
             self._invalidate()
-            self._set_status(f"Fila limpa: {removed} mensagem(ns) apagada(s).", "ok")
+            self._set_status(t('Fila limpa: {removed} mensagem(ns) apagada(s).', removed=removed), "ok")
 
-        self._open_dialog("Limpar fila", ["Escolha o que apagar. As mensagens não serão entregues."],
-                          [("Só as com falha", "dead", "danger"),
-                           ("Falhas e pendentes", "all", "danger"),
-                           ("Cancelar", "cancel", "plain")], decide)
+        self._open_dialog(t("Limpar fila"), [t("Escolha o que apagar. As mensagens não serão entregues.")],
+                          [(t("Só as com falha"), "dead", "danger"),
+                           (t("Falhas e pendentes"), "all", "danger"),
+                           (t("Cancelar"), "cancel", "plain")], decide)
 
     def _invalidate(self):
         self._data_cache = (0.0, None)
@@ -754,28 +847,28 @@ class RelayTUI:
         busy = self.busy
         if self.tab == "accounts":
             return [
-                ("F7", "Salvar", self._do_save, not busy, False),
-                ("F8", "Validar", lambda: self._do_validate(False), not busy, False),
-                ("F9", "Enviar teste", lambda: self._do_validate(True), not busy, False),
-                ("F6", "Nova conta", self._request_new, not busy, False),
-                ("F11", "Obter token", self._do_oauth, not busy, False),
-                ("F12", "Importar .txt", self._do_import_prompt, not busy, False),
-                ("F10", "Excluir", self._request_delete, not busy, True),
+                ("F7", t("Salvar"), self._do_save, not busy, False),
+                ("F8", t("Validar"), lambda: self._do_validate(False), not busy, False),
+                ("F9", t("Enviar teste"), lambda: self._do_validate(True), not busy, False),
+                ("F6", t("Nova conta"), self._request_new, not busy, False),
+                ("F11", t("Obter token"), self._do_oauth, not busy, False),
+                ("F12", t("Importar .txt"), self._do_import_prompt, not busy, False),
+                ("F10", t("Excluir"), self._request_delete, not busy, True),
             ]
         if self.tab == "queue":
             return [
-                ("F6", "Enviar pendentes agora", self._do_flush, True, False),
-                ("F7", "Tentar de novo", self._do_retry, True, False),
-                ("F8", "Apagar mensagem", self._request_delete_msg, True, True),
-                ("F9", "Limpar fila", self._request_purge, True, True),
+                ("F6", t("Enviar pendentes agora"), self._do_flush, True, False),
+                ("F7", t("Tentar de novo"), self._do_retry, True, False),
+                ("F8", t("Apagar mensagem"), self._request_delete_msg, True, True),
+                ("F9", t("Limpar fila"), self._request_purge, True, True),
             ]
         if self.tab == "home":
             return [
-                ("F6", "Nova conta", self._request_new, True, False),
-                ("F9", "Enviar pendentes agora", self._do_flush, True, False),
-                ("2", "Ir para Contas", lambda: self.switch_tab("accounts"), True, False),
+                ("F6", t("Nova conta"), self._request_new, True, False),
+                ("F9", t("Enviar pendentes agora"), self._do_flush, True, False),
+                ("2", t("Ir para Contas"), lambda: self.switch_tab("accounts"), True, False),
             ]
-        return [("F7", "Atualizar", self._invalidate, True, False)]
+        return [("F7", t("Atualizar"), self._invalidate, True, False)]
 
     ACTION_KEYS = {
         curses.KEY_F6: "F6", curses.KEY_F7: "F7", curses.KEY_F8: "F8",
@@ -789,7 +882,7 @@ class RelayTUI:
         idx = max(0, min(idx, len(acts) - 1))
         _k, _label, fn, enabled, _danger = acts[idx]
         if not enabled:
-            self._set_status("Aguarde a operação em andamento terminar.", "warn")
+            self._set_status(t("Aguarde a operação em andamento terminar."), "warn")
             return
         fn()
 
@@ -875,7 +968,7 @@ class RelayTUI:
             return
         if key == 27:
             self.prompt = None
-            self._set_status("Entrada cancelada.")
+            self._set_status(t("Entrada cancelada."))
             return
         if key in (curses.KEY_BACKSPACE, 127, 8):
             p["buf"] = p["buf"][:-1]
@@ -918,8 +1011,8 @@ class RelayTUI:
             self.editing[f.key] = cycle(order, old, step)
             if f.key == "provider":
                 self._apply_provider_preset(old)
-                self._set_status(f"Provedor: {PROVIDER_SHORT.get(self.editing[f.key], f.key)} — "
-                                 "servidor, porta e segurança ajustados (se não foram editados).")
+                self._set_status(t("Provedor: {provider} — servidor, porta e segurança ajustados (se não foram editados).",
+                                 provider=_provider_label(self.editing[f.key])))
             elif f.key == "auth_method":
                 self.field_idx = min(self.field_idx, len(visible_fields(self.editing)) - 1)
         elif f.kind == "bool":
@@ -1031,7 +1124,7 @@ class RelayTUI:
             pass
         if h < MIN_H or w < MIN_W:
             self._put(max(0, h // 2), max(0, (w - 44) // 2),
-                      f"Aumente o terminal (mínimo {MIN_W}x{MIN_H}).", self.attr("err"))
+                      t('Aumente o terminal (mínimo {MIN_W}x{MIN_H}).', MIN_W=MIN_W, MIN_H=MIN_H), self.attr("err"))
             self._refresh()
             return
         self._draw_header(h, w)
@@ -1064,14 +1157,14 @@ class RelayTUI:
             pass
 
     def _draw_header(self, h, w):
-        title = f" ✉ Email Relay {APP_VERSION} · Tela de configuração "
+        title = t(' ✉ Email Relay {APP_VERSION} · Tela de configuração ', APP_VERSION=APP_VERSION)
         self._fill(0, 0, w, self.attr("header"))
         self._put(0, 0, title, self.attr("header"))
         d = self.store.data
         host = d.get("listen_host", "0.0.0.0")
         port = d.get("listen_port", 25)
-        smtp = "ativo" if self.smtp_status() else "parado"
-        right = f" SMTP {smtp} em {host}:{port} "
+        smtp = t("ativo") if self.smtp_status() else t("parado")
+        right = t(' SMTP {smtp} em {host}:{port} ', smtp=smtp, host=host, port=port)
         self._put(0, max(len(title), w - len(right) - 1), right, self.attr("header"))
 
     def _draw_tabs(self, h, w):
@@ -1090,7 +1183,7 @@ class RelayTUI:
             self.regions.append((1, 1, x, x + len(text) - 1, "tab", key))
             x += len(text) + 1
         if self.tab == "accounts" and self.dirty():
-            self._put(1, x + 1, f"{self.sym['bullet']} não salvo", self.attr("warn"))
+            self._put(1, x + 1, t("{symbol} não salvo", symbol=self.sym["bullet"]), self.attr("warn"))
 
     # --- Início
     def _draw_home(self, y0, y1, w):
@@ -1100,25 +1193,25 @@ class RelayTUI:
         if not dash["smtp"]:
             host = self.store.data.get("listen_host", "0.0.0.0")
             port = self.store.data.get("listen_port", 25)
-            msg = f" {s['warn']} O serviço SMTP não responde em {host}:{port}. No servidor: sudo systemctl start email-relay"
+            msg = t(" {symbol} O serviço SMTP não responde em {host}:{port}. No servidor: sudo systemctl start email-relay", symbol=s["warn"], host=host, port=port)
             attr = self.attr("warn")
         elif not dash["ready"]:
-            msg = f" {s['warn']} Nenhuma conta pronta para enviar. Pressione F6 para criar uma."
+            msg = t(" {symbol} Nenhuma conta pronta para enviar. Pressione F6 para criar uma.", symbol=s["warn"])
             attr = self.attr("warn")
         elif dash["dead"]:
-            msg = f" {s['warn']} {dash['dead']} mensagem(ns) com falha precisam de atenção (aba 3 Fila)."
+            msg = t(" {symbol} {n} mensagem(ns) com falha precisam de atenção (aba 3 Fila).", symbol=s["warn"], n=dash["dead"])
             attr = self.attr("warn")
         else:
-            msg = f" {s['ok']} Tudo certo: o relay está pronto para enviar."
+            msg = t(" {symbol} Tudo certo: o relay está pronto para enviar.", symbol=s["ok"])
             attr = self.attr("ok")
         self._fill(y, 0, w, attr)
         self._put(y, 0, msg[: w - 1], attr)
         y += 2
 
-        kpis = [("Enviadas em 24 h", str(dash["sent24"]), None),
-                ("Aguardando", str(dash["waiting"]), None),
-                ("Com falha", str(dash["dead"]), "err" if dash["dead"] else None),
-                ("Contas prontas", f"{dash['ready']} de {dash['total']}",
+        kpis = [(t("Enviadas em 24 h"), str(dash["sent24"]), None),
+                (t("Aguardando"), str(dash["waiting"]), None),
+                (t("Com falha"), str(dash["dead"]), "err" if dash["dead"] else None),
+                (t("Contas prontas"), t("{ready} de {total}", ready=dash["ready"], total=dash["total"]),
                  "warn" if dash["total"] and not dash["ready"] else None)]
         gap = 2
         bw = max(14, (w - 1 - gap * 3) // 4)
@@ -1131,34 +1224,35 @@ class RelayTUI:
 
         if dash["last"]:
             last = dash["last"]
-            self._put(y, 1, f"Último envio: {fmt_when(last.get('when'))} · para "
-                            f"{short(', '.join(last.get('to', [])), 40)} · via {short(last.get('account'), 30)}")
+            self._put(y, 1, t("Último envio: {when} · para {to} · via {account}",
+                              when=fmt_when(last.get("when")), to=short(", ".join(last.get("to", [])), 40),
+                              account=short(last.get("account"), 30)))
             y += 1
         else:
-            self._put(y, 1, "Nenhum envio registrado ainda.", self.attr("muted"))
+            self._put(y, 1, t("Nenhum envio registrado ainda."), self.attr("muted"))
             y += 1
         if dash["error"]:
-            self._put(y, 1, f"Erro mais recente: {short(dash['error'], w - 20)}", self.attr("err"))
+            self._put(y, 1, t("Erro mais recente: {error}", error=short(dash["error"], w - 20)), self.attr("err"))
             y += 1
         y += 1
 
         ips = self._safe_call(local_ipv4_addresses, []) or []
         port = self.store.data.get("listen_port", 25)
-        cfg = [f"Servidor: 127.0.0.1{' ou ' + ips[0] if ips else ''}",
-               f"Porta: {port}",
-               "Usuário e senha: deixe em branco",
-               "TLS: desativado"]
+        cfg = [t("Servidor: {server}", server=f"127.0.0.1{t(' ou {ip}', ip=ips[0]) if ips else ''}"),
+               t("Porta: {port}", port=port),
+               t("Usuário e senha: deixe em branco"),
+               t("TLS: desativado")]
         box_h = 2 + len(cfg)
         if y + box_h + 4 <= y1:
-            self._box(y, 1, box_h, min(w - 2, 60), "Configure suas aplicações assim")
+            self._box(y, 1, box_h, min(w - 2, 60), t("Configure suas aplicações assim"))
             for i, line in enumerate(cfg):
                 self._put(y + 1 + i, 3, line)
             y += box_h + 1
 
         log_h = y1 - y + 1
         if log_h >= 4:
-            self._box(y, 1, log_h, w - 2, "Atividade")
-            lines = self.log_lines[-(log_h - 2):] if self.log_lines else ["(nada ainda)"]
+            self._box(y, 1, log_h, w - 2, t("Atividade"))
+            lines = self.log_lines[-(log_h - 2):] if self.log_lines else [t("(nada ainda)")]
             for i, line in enumerate(lines):
                 self._put(y + 1 + i, 3, short(line, w - 5), self.attr("muted") if i < len(lines) - 1 else 0)
 
@@ -1169,15 +1263,15 @@ class RelayTUI:
         total = len(self.store.accounts)
         list_w = max(24, min(34, w // 3))
         on_list = self.focus == FOCUS_BODY and self.part == "list"
-        title = f"CONTAS ({len(rows)} de {total})" if self.accounts_search else f"CONTAS ({total})"
+        title = t("CONTAS ({found} de {total})", found=len(rows), total=total) if self.accounts_search else t("CONTAS ({total})", total=total)
         self._put(y0, 1, title, self.attr("accent") if on_list else self.attr("muted"))
         y = y0 + 1
         if self.accounts_search:
-            self._put(y, 1, short(f"/ {self.accounts_search}", list_w - 2), self.attr("warn"))
+            self._put(y, 1, short(t("/ {search}", search=self.accounts_search), list_w - 2), self.attr("warn"))
             y += 1
         entries = [(r[0], r[1], f"{s['dot']} {(s['star'] + ' ') if self.store.accounts[r[1]].get('is_default') else '  '}{r[2]}", r[3])
                    for r in rows]
-        entries.append(("new", None, " + Nova conta", None))
+        entries.append(("new", None, t(" + Nova conta"), None))
         max_rows = max(1, (y1 - y) + 1)
         start = 0
         if self.sel >= max_rows:
@@ -1202,24 +1296,27 @@ class RelayTUI:
         acc = self.editing
         if acc is None:
             return
-        label = acc.get("name") or acc.get("username") or "(conta nova)"
+        label = acc.get("name") or acc.get("username") or t("(conta nova)")
         stored = self.store.get(self.editing_id) if self.editing_id else None
         state = account_state(stored, acc)[1] if stored is not None else "não salva"
-        head = f"Conta: {short(label, 28)}"
+        head = t("Conta: {account}", account=short(label, 28))
         on_fields = self.focus == FOCUS_BODY and self.part == "fields"
         self._put(y0, fx, head, self.attr("accent") if on_fields else 0)
         if self.dirty():
-            self._put(y0, fx + len(head) + 1, f"{s['bullet']} não salvo", self.attr("warn"))
-        info = (f"{PROVIDER_SHORT.get(acc.get('provider'), '?')} · "
-                f"{AUTH_LABEL.get(acc.get('auth_method'), '?')} · {state}")
+            self._put(y0, fx + len(head) + 1, t("{symbol} não salvo", symbol=s["bullet"]), self.attr("warn"))
+        provider = _provider_label(acc.get("provider")) if acc.get("provider") in _PROVIDER_LABELS else "?"
+        auth = _AUTH_LABELS.get(acc.get("auth_method"), "?")
+        info = t("{provider} · {auth} · {state}", provider=provider, auth=auth,
+                 state=_ACCOUNT_STATE_LABELS.get(state, state))
         self._put(y0 + 1, fx, short(info, w - fx - 2), self.attr("muted"))
 
         problems = account_problems(normalize_account(acc))
         if problems:
-            self._put(y0 + 2, fx, short(f"{s['warn']} Falta preencher: {' '.join(problems)}", w - fx - 2),
+            self._put(y0 + 2, fx, short(t("{symbol} Falta preencher: {problems}", symbol=s["warn"],
+                                         problems=" ".join(_problem_text(p) for p in problems)), w - fx - 2),
                       self.attr("warn"))
         else:
-            self._put(y0 + 2, fx, f"{s['ok']} Configuração completa.", self.attr("ok"))
+            self._put(y0 + 2, fx, t("{symbol} Configuração completa.", symbol=s["ok"]), self.attr("ok"))
 
         fields = visible_fields(acc)
         self.field_idx = min(self.field_idx, len(fields) - 1)
@@ -1239,13 +1336,14 @@ class RelayTUI:
         for row, (kind, val) in enumerate(lines[start:start + area]):
             yy = y + row
             if kind == "section":
-                self._put(yy, fx, f"{s['arrow']} {val.upper()}", self.attr("accent"))
+                self._put(yy, fx, t("{arrow} {section}", arrow=s["arrow"], section=_SECTION_LABELS.get(val, val).upper()), self.attr("accent"))
                 continue
             f = fields[val]
             is_focus = on_fields and val == self.field_idx
             value = self._field_value(f)
             if f.kind == "bool":
-                value = f"[{'x' if value else ' '}] {'sim' if value else 'não'}"
+                bool_state = t("sim") if value else t("não")
+                value = f"[{'x' if value else ' '}] {bool_state}"
             elif f.kind == "choice":
                 value = f"< {value} >"
             attr = self.attr("focus") if is_focus else 0
@@ -1256,8 +1354,8 @@ class RelayTUI:
             self._put(yy, value_x, short(value, w - value_x - 2), attr)
             self.regions.append((yy, yy, fx, w - 1, "field", val))
         f = fields[self.field_idx]
-        hint = (f.hint or FIELD_HINT_FALLBACK) if on_fields else FIELD_HINT_FALLBACK
-        self._put(y1, fx, short(f"i {hint}", w - fx - 1), self.attr("muted"))
+        hint = (f.hint or self.field_hint_fallback) if on_fields else self.field_hint_fallback
+        self._put(y1, fx, short(t("i {hint}", hint=hint), w - fx - 1), self.attr("muted"))
         if f.kind in ("text", "int", "secret"):
             self._form_cursor_x = value_x + min(self.cursor, len(str(acc.get(f.key) or "")))
             self._form_cursor_y = y + focus_line - start
@@ -1270,12 +1368,14 @@ class RelayTUI:
             return bool(val)
         if f.kind == "secret":
             text = str(val or "")
-            return "(vazio)" if not text else f"•••••• ({len(text)} caracteres)"
+            return t("(vazio)") if not text else t("•••••• ({n} caracteres)", n=len(text))
         if f.kind == "choice":
-            return {"provider": PROVIDER_SHORT, "security": SECURITY_LABEL,
-                    "auth_method": AUTH_LABEL}[f.key].get(val, str(val))
+            if f.key == "provider":
+                return _provider_label(val)
+            labels = _SECURITY_LABELS if f.key == "security" else _AUTH_LABELS
+            return labels.get(val, str(val))
         if f.key == "from_address" and not val:
-            return "(vazio = e-mail da caixa)"
+            return t("(vazio = e-mail da caixa)")
         if val is None:
             return ""
         return str(val)
@@ -1295,12 +1395,12 @@ class RelayTUI:
             self._put(y0, x, text, attr)
             self.regions.append((y0, y0, x, x + len(text) - 1, "queue-group", i))
             x += len(text) + 1
-        self._put(y0, x + 1, "/ buscar" if not self.queue_search else f"busca: {short(self.queue_search, 30)}",
+        self._put(y0, x + 1, t("/ buscar") if not self.queue_search else t("busca: {search}", search=short(self.queue_search, 30)),
                   self.attr("muted"))
         y = y0 + 2
         det_h = 6
         table_bottom = y1 - det_h - 1
-        header = f"{'Quando':<13} {'Para':<26} {'Assunto':<24} {'Tent.':>5}  {'KB':>6}"
+        header = f"{t('Quando'):<13} {t('Para'):<26} {t('Assunto'):<24} {t('Tent.'):>5}  {'KB':>6}"
         if table_bottom - y >= 2:
             self._put(y, 1, fit(header, w - 3), self.attr("accent"))
             y += 1
@@ -1312,8 +1412,9 @@ class RelayTUI:
                 if ridx >= len(items):
                     break
                 m = items[ridx]
+                subject = m.get("subject") or t("(sem assunto)")
                 line = (f"{fmt_when(m.get('created')):<13} {short(', '.join(m.get('rcpts', [])), 26):<26} "
-                        f"{short(m.get('subject') or '(sem assunto)', 24):<24} {int(m.get('attempts', 0)):>5}  "
+                        f"{short(subject, 24):<24} {int(m.get('attempts', 0)):>5}  "
                         f"{m.get('size', 0) / 1024:>6.1f}")
                 selected = ridx == self.table_idx
                 attr = self.attr("focus") if selected and self.focus == FOCUS_BODY and self.part == "table" else 0
@@ -1322,37 +1423,37 @@ class RelayTUI:
                     self._put(y + pos, w - 2, "", self.attr("err"))
                 self.regions.append((y + pos, y + pos, 1, w - 2, "queue-row", ridx))
             if not items:
-                msg = "Nenhuma mensagem aqui." if not self.queue_search else "Nada encontrado com essa busca."
+                msg = t("Nenhuma mensagem aqui.") if not self.queue_search else t("Nada encontrado com essa busca.")
                 self._put(y, 3, msg, self.attr("ok") if sub == "dead" else self.attr("muted"))
         dy = y1 - det_h
-        self._box(dy, 1, det_h, w - 2, "Detalhes")
+        self._box(dy, 1, det_h, w - 2, t("Detalhes"))
         meta = self._selected_message()
         if meta:
-            self._put(dy + 1, 3, short(f"De: {meta.get('envelope_from')} · ID {meta.get('id')} · "
-                                       f"criada em {fmt_when(meta.get('created'), full=True)}", w - 5),
+            self._put(dy + 1, 3, short(t("De: {sender} · ID {id} · criada em {when}", sender=meta.get("envelope_from"),
+                                        id=meta.get("id"), when=fmt_when(meta.get("created"), full=True)), w - 5),
                       self.attr("muted"))
             if meta.get("last_error"):
                 self._put(dy + 2, 3, short(f"{s['err']} {meta['last_error']}", w - 5), self.attr("err"))
             else:
-                self._put(dy + 2, 3, f"{s['ok']} Sem erro registrado.", self.attr("ok"))
+                self._put(dy + 2, 3, t("{symbol} Sem erro registrado.", symbol=s["ok"]), self.attr("ok"))
             next_try = float(meta.get("next_retry", 0) or 0)
             if next_try and next_try > self.clock():
-                self._put(dy + 3, 3, f"Próxima tentativa: {fmt_when(next_try)}", self.attr("muted"))
-            self._put(dy + det_h - 2, 3, "F7 tenta de novo · F8 apaga · F6 envia pendentes agora · F9 limpa a fila",
+                self._put(dy + 3, 3, t("Próxima tentativa: {when}", when=fmt_when(next_try)), self.attr("muted"))
+            self._put(dy + det_h - 2, 3, t("F7 tenta de novo · F8 apaga · F6 envia pendentes agora · F9 limpa a fila"),
                       self.attr("muted"))
         else:
-            self._put(dy + 1, 3, "Selecione uma mensagem com ↑↓ para ver o detalhe.", self.attr("muted"))
+            self._put(dy + 1, 3, t("Selecione uma mensagem com ↑↓ para ver o detalhe."), self.attr("muted"))
 
     # --- Histórico
     def _draw_history(self, y0, y1, w):
         items = self.history_items()
-        head = f"Histórico de envios ({len(items)})"
+        head = t("Histórico de envios ({n})", n=len(items))
         self._put(y0, 1, head, self.attr("accent"))
         self._put(y0, 1 + len(head) + 1,
-                  "/ buscar" if not self.history_search else f"busca: {short(self.history_search, 30)}",
+                  t("/ buscar") if not self.history_search else t("busca: {search}", search=short(self.history_search, 30)),
                   self.attr("muted"))
         y = y0 + 2
-        header = f"{'Quando':<18} {'Para':<28} {'Assunto':<26} Conta"
+        header = f"{t('Quando'):<18} {t('Para'):<28} {t('Assunto'):<26} {t('Conta')}"
         if y1 - y < 1:
             return
         self._put(y, 1, fit(header, w - 3), self.attr("accent"))
@@ -1365,52 +1466,54 @@ class RelayTUI:
             if ridx >= len(items):
                 break
             h = items[ridx]
+            subject = h.get("subject") or t("(sem assunto)")
             line = (f"{fmt_when(h.get('when')):<18} {short(', '.join(h.get('to', [])), 28):<28} "
-                    f"{short(h.get('subject') or '(sem assunto)', 26):<26} {short(h.get('account'), 20)}")
+                    f"{short(subject, 26):<26} {short(h.get('account'), 20)}")
             selected = ridx == self.table_idx and self.focus == FOCUS_BODY
             self._put(y + pos, 1, fit(line, w - 3), self.attr("focus") if selected else 0)
             self.regions.append((y + pos, y + pos, 1, w - 2, "hist-row", ridx))
         if not items:
-            self._put(y, 3, "Nenhum envio registrado." if not self.history_search else "Nada encontrado.", self.attr("muted"))
+            self._put(y, 3, t("Nenhum envio registrado.") if not self.history_search else t("Nada encontrado."), self.attr("muted"))
 
     # --- Ajuda
     def help_lines(self):
         return [
-            ("Como funciona", "accent"),
-            ("As aplicações desta máquina entregam na porta 25; o relay grava na fila e", 0),
-            ("envia pelo provedor (Microsoft 365, Google ou SMTP) com retry automático.", 0),
+            (t("Como funciona"), "accent"),
+            (t("As aplicações desta máquina entregam na porta 25; o relay grava na fila e envia pelo provedor (Microsoft 365, Google ou SMTP) com retry automático."), 0),
             ("", 0),
-            ("Primeiros passos", "accent"),
-            ("1. Aba Contas (2): F6 Nova conta, escolha o provedor, preencha e F7 Salvar.", 0),
-            ("2. OAuth2 (Microsoft 365/Google): F11 Obter token ou F12 Importar .txt.", 0),
-            ("3. Selecione a conta e use F9 Enviar teste para conferir na caixa.", 0),
+            (t("Primeiros passos"), "accent"),
+            (t("1. Aba Contas (2): F6 Nova conta, escolha o provedor, preencha e F7 Salvar."), 0),
+            (t("2. OAuth2 (Microsoft 365/Google): F11 Obter token ou F12 Importar .txt."), 0),
+            (t("3. Selecione a conta e use F9 Enviar teste para conferir na caixa."), 0),
             ("", 0),
-            ("Quando algo falha", "accent"),
-            ("Aba Fila (3) → grupo 'Com falha': leia o erro, corrija a conta e F7 Tentar de novo.", 0),
+            (t("Quando algo falha"), "accent"),
+            (t("Aba Fila (3) → grupo 'Com falha': leia o erro, corrija a conta e F7 Tentar de novo."), 0),
             ("", 0),
-            ("Teclas", "accent"),
-            ("1-5 .................... ir para a aba          Tab / Shift-Tab ... trocar de área", 0),
-            ("↑↓ ..................... navegar               ←→ ................ aba, escolha, cursor", 0),
-            ("Enter .................. abrir / ativar        / .................. buscar", 0),
-            ("F6 ..................... Nova conta (Contas)   F7 ................. Salvar / Tentar de novo", 0),
-            ("F8 ..................... Validar / Apagar msg  F9 ................. Enviar teste / Flush / Limpar", 0),
-            ("F10 .................... Excluir conta         F11 ................ Obter token", 0),
-            ("F12 .................... Importar .txt         ? .................. esta ajuda", 0),
-            ("Esc .................... fechar janela, voltar ou sair (avisa se não salvou)", 0),
+            (t("Teclas"), "accent"),
+            (t("1-5 .................... ir para a aba          Tab / Shift-Tab ... trocar de área"), 0),
+            (t("↑↓ ..................... navegar               ←→ ................ aba, escolha, cursor"), 0),
+            (t("Enter .................. abrir / ativar        / .................. buscar"), 0),
+            (t("F6 ..................... Nova conta (Contas)   F7 ................. Salvar / Tentar de novo"), 0),
+            (t("F8 ..................... Validar / Apagar mensagem  F9 ......... Enviar teste / Liberar pendentes / Limpar"), 0),
+            (t("F10 .................... Excluir conta         F11 ................ Obter token"), 0),
+            (t("F12 .................... Importar .txt         ? .................. esta ajuda"), 0),
+            (t("Esc .................... fechar janela, voltar ou sair (avisa se não salvou)"), 0),
             ("", 0),
-            ("No servidor", "accent"),
+            (t("No servidor"), "accent"),
             ("sudo email-relay status · sudo mailq · sudo tail -f /var/log/mail.log", 0),
-            ("Tela web: https://<servidor>:8501 (mais completa, com rede e tema).", 0),
+            (t("Tela web: https://<servidor>:8501 (mais completa, com rede e tema)."), 0),
         ]
 
     def _draw_help(self, y0, y1, w):
-        lines = self.help_lines()
+        lines = [(line, tone) for text, tone in self.help_lines()
+                 for line in (textwrap.wrap(text, max(1, w - 2), replace_whitespace=False,
+                                            drop_whitespace=True) or [""])]
         area = y1 - y0 + 1
         self.help_scroll = max(0, min(self.help_scroll, max(0, len(lines) - area)))
         for i, (text, tone) in enumerate(lines[self.help_scroll: self.help_scroll + area]):
             self._put(y0 + i, 1, text, self.attr(tone) if tone else 0)
         if len(lines) > area:
-            self._put(y1, w - 6, "↑↓ rola", self.attr("muted"))
+            self._put(y1, w - 6, t("↑↓ rola"), self.attr("muted"))
 
     # --- barra de status, ações e teclas
     def _draw_status(self, h, w):
@@ -1419,7 +1522,8 @@ class RelayTUI:
         if self.busy:
             frames = s["spinner"]
             frame = frames[int((self.clock() - self.busy_since) * 8) % len(frames)]
-            spin = f"{frame} {self.busy_label} ({int(self.clock() - self.busy_since)}s)"
+            spin = t("{frame} {label} ({seconds}s)", frame=frame, label=self.busy_label,
+                     seconds=int(self.clock() - self.busy_since))
         else:
             spin = ""
         icon = {"ok": s["ok"], "err": s["err"], "warn": s["warn"]}.get(self.status_kind, s["bullet"])
@@ -1452,11 +1556,11 @@ class RelayTUI:
     def _keys_help(self):
         if self.tab == "accounts":
             if self.part == "fields" and self.focus == FOCUS_BODY:
-                return "digite para editar · ←→ escolha/cursor · ↑↓ campo · Tab área · Esc lista · ? ajuda"
-            return "↑↓ conta · Enter abrir · F6 nova · / busca · Tab área · 1-5 aba · Esc sair · ? ajuda"
+                return t("digite para editar · ←→ escolha/cursor · ↑↓ campo · Tab área · Esc lista · ? ajuda")
+            return t("↑↓ conta · Enter abrir · F6 nova · / busca · Tab área · 1-5 aba · Esc sair · ? ajuda")
         if self.tab == "queue":
-            return "←→ grupo · ↑↓ mensagem · / busca · F6-F9 ações · Tab botões · 1-5 aba · Esc sair"
-        return "1-5 aba · Tab troca de área · Enter aciona o botão · ? ajuda · Esc sair"
+            return t("←→ grupo · ↑↓ mensagem · / busca · F6-F9 ações · Tab botões · 1-5 aba · Esc sair")
+        return t("1-5 aba · Tab troca de área · Enter aciona o botão · ? ajuda · Esc sair")
 
     def _draw_keys(self, h, w):
         self._fill(h - 1, 0, w, self.attr("muted"))
@@ -1471,7 +1575,7 @@ class RelayTUI:
         by = max(1, (h - box_h) // 2)
         for row in range(by, by + box_h):
             self._fill(row, 1, bw, 0)
-        self._box(by, 1, box_h, bw, lines[0] if lines else "Entrada")
+        self._box(by, 1, box_h, bw, lines[0] if lines else t("Entrada"))
         body = lines[1:] if lines else []
         for i, line in enumerate(body[: box_h - 3]):
             self._put(by + 1 + i, 3, short(line, bw - 4), self.attr("muted") if not line else 0)
@@ -1612,16 +1716,16 @@ class RelayTUI:
             self.switch_tab_guarded(TABS[key - ord("1")][0])
             return True
         if key == ord("?") and not self._typing():
-            self._open_dialog("Ajuda rápida", [
-                "Tab/Shift-Tab .... troca de área (abas → conteúdo → ações)",
-                "1-5 .............. vai direto para a aba",
-                "←→ ................ aba, escolha ou cursor do texto",
-                "↑↓ ................ navega na lista e nos campos",
-                "Enter ............. abrir a conta, acionar o botão",
-                "/ ................. buscar (Contas, Fila, Histórico)",
-                "Aba 5 Ajuda ....... primeiros passos completos",
-                "Esc ............... fechar, voltar ou sair",
-            ], [("Fechar", "cancel", "plain")], lambda _r: None)
+            self._open_dialog(t("Ajuda rápida"), [
+                t("Tab/Shift-Tab .... troca de área (abas → conteúdo → ações)"),
+                t("1-5 .............. vai direto para a aba"),
+                t("←→ ................ aba, escolha ou cursor do texto"),
+                t("↑↓ ................ navega na lista e nos campos"),
+                t("Enter ............. abrir a conta, acionar o botão"),
+                t("/ ................. buscar (Contas, Fila, Histórico)"),
+                t("Aba 5 Ajuda ....... primeiros passos completos"),
+                t("Esc ............... fechar, voltar ou sair"),
+            ], [(t("Fechar"), "cancel", "plain")], lambda _r: None)
             return True
         if key == 27:  # Esc
             if self.focus == FOCUS_ACTIONS:
@@ -1632,7 +1736,7 @@ class RelayTUI:
                 return True
             if self.accounts_search or self.queue_search or self.history_search:
                 self.accounts_search = self.queue_search = self.history_search = ""
-                self._set_status("Busca limpa.")
+                self._set_status(t("Busca limpa."))
                 return True
             if self.focus == FOCUS_BODY:
                 self.focus = FOCUS_TABS
@@ -1724,7 +1828,7 @@ class RelayTUI:
                 f = self._field()
                 self.cursor = len(str(self.editing.get(f.key) or "")) if f and f.kind in ("text", "int", "secret") else 0
             elif key in (ord("/"),):
-                self._open_prompt("Buscar conta (nome, e-mail, provedor)", self.accounts_search, self._set_account_search)
+                self._open_prompt(t("Buscar conta (nome, e-mail, provedor)"), self.accounts_search, self._set_account_search)
             elif ord("1") <= key <= ord("5"):
                 self.switch_tab_guarded(TABS[key - ord("1")][0])
             return True
@@ -1799,7 +1903,7 @@ class RelayTUI:
                 if items:
                     self.part = "table"
             elif key == ord("/"):
-                self._open_prompt("Buscar na fila (destinatário, assunto, erro)", self.queue_search, self._set_queue_search)
+                self._open_prompt(t("Buscar na fila (destinatário, assunto, erro)"), self.queue_search, self._set_queue_search)
             elif ord("1") <= key <= ord("5"):
                 self.switch_tab_guarded(TABS[key - ord("1")][0])
             return True
@@ -1810,7 +1914,7 @@ class RelayTUI:
         elif key == curses.KEY_LEFT:
             self.part = "groups"
         elif key == ord("/"):
-            self._open_prompt("Buscar na fila (destinatário, assunto, erro)", self.queue_search, self._set_queue_search)
+            self._open_prompt(t("Buscar na fila (destinatário, assunto, erro)"), self.queue_search, self._set_queue_search)
         elif ord("1") <= key <= ord("5"):
             self.switch_tab_guarded(TABS[key - ord("1")][0])
         return True
@@ -1829,11 +1933,11 @@ class RelayTUI:
         elif key in (curses.KEY_DOWN, ord("j")):
             self.table_idx = min(max(0, len(items) - 1), self.table_idx + 1)
         elif key == ord("/"):
-            self._open_prompt("Buscar no histórico (destinatário, assunto, conta)", self.history_search,
+            self._open_prompt(t("Buscar no histórico (destinatário, assunto, conta)"), self.history_search,
                               self._set_history_search)
         elif key in (curses.KEY_F7, ord("r")):
             self._invalidate()
-            self._set_status("Histórico atualizado.")
+            self._set_status(t("Histórico atualizado."))
         elif ord("1") <= key <= ord("5"):
             self.switch_tab_guarded(TABS[key - ord("1")][0])
         return True

@@ -4,6 +4,30 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.7.0] - 2026-12-26
+
+### Idiomas (i18n)
+- Interface web e tela em modo texto em **português do Brasil, inglês,
+  espanhol e chinês simplificado (简体中文)**. O seletor fica no topo da web
+  (e no login) e troca na hora; a TUI segue o mesmo `language` do config.
+- Nova aba **Idiomas** na web: lista todas as frases com a situação
+  (*Padrão*, *Personalizado*, *Falta tradução*, *Conflito de campos*),
+  filtra, edita a tradução e salva em `<pasta do config>/locales/<idioma>.json`
+  (0600, por cima da tradução padrão), restaura o padrão, baixa e envia o
+  `.json` revisado (com confirmação).
+- Português é o idioma de origem: a chave é o próprio texto em português;
+  frase sem tradução aparece em português. Campos `{nome}` precisam ser
+  mantidos (a tela avisa e recusa salvar com campos trocados).
+- Novo módulo `i18n.py`, catálogos em `locales/` e ferramentas em `tools/`
+  (`extract_strings.py`, `translate_locales.py`, `check_locales.py`).
+- Novo comando `email-relay language [IDIOMA]` e opção
+  `install.sh --language CÓDIGO` para o config novo.
+- `test_i18n.py` e `test_webui.py` em quatro idiomas; a CI confere os
+  catálogos (frases completas e mesmos campos).
+- **Site**: os mesmos quatro idiomas, seletor no cabeçalho, `?lang=`,
+  textos em `site/i18n/<idioma>.json` (`tools/site_i18n.py`); página 404
+  também traduzida.
+
 ## [1.6.1] - 2026-12-26
 
 ### Comandos mais curtos

@@ -12,7 +12,7 @@ não faz parte do download do código**.
 ## Publicar
 
 1. Edite os arquivos em `site/` (`index.html`, `styles.css`, `theme.js`,
-   `404.html`, `favicon.svg`, `robots.txt`).
+   `i18n.js`, `i18n/*.json`, `404.html`, `favicon.svg`, `robots.txt`).
 2. Confira o resultado:
 
    ```bash
@@ -43,6 +43,28 @@ gh api -X POST repos/fonsecavagner/email-relay/pages \
   -f 'source[branch]=gh-pages' -f 'source[path]=/'
 # se já existir: -X PUT, e se a fonte era outra: -f build_type=legacy
 ```
+
+## Idiomas do site
+
+O site fala português do Brasil (padrão), inglês, espanhol e chinês
+simplificado. O seletor fica no cabeçalho (e no canto da página 404) e a
+escolha fica no `localStorage` do navegador; também dá para forçar pela URL:
+`?lang=en`, `?lang=es`, `?lang=zh-Hans`. Sem escolha, vale o idioma do
+navegador; se ele não for um dos quatro, o site abre em português.
+
+O HTML continua escrito em português, e cada texto traz `data-i18n="chave"`
+(atributos como `alt`/`aria-label`/`content` usam `data-i18n-attr`). O
+`i18n.js` carrega `i18n/<idioma>.json` e troca os textos no lugar; chave sem
+tradução fica em português. Para mudar um texto:
+
+```bash
+python3 tools/site_i18n.py --extract   # regrava site/i18n/pt-BR.json a partir do HTML
+python3 tools/site_i18n.py             # completa en/es/zh-Hans (OpenAI; preserva o que já existe)
+python3 tools/site_i18n.py --check     # faltas, tags HTML ou campos {x} diferentes
+```
+
+A frase do Pix (*Se você gostou do projeto, me pague uma pizza.* e
+`pix@vagnerfonseca.com.br`) fica igual em todos os idiomas.
 
 ## Tema claro/escuro
 

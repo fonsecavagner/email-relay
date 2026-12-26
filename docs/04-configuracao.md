@@ -11,6 +11,7 @@ Copyright (C) 2026 Vagner Fonseca <vagner@vagner.net.br>
 | Configuração | `/etc/email-relay/config.json` | `~/.config/email-relay/config.json` |
 | Chave dos segredos | `/etc/email-relay/secret.key` | ao lado do config |
 | Fila (spool) | `/etc/email-relay/spool/{new,cur,dead}` | ao lado do config |
+| Traduções ajustadas | `/etc/email-relay/locales/<idioma>.json` | `<pasta do config>/locales/` |
 
 O caminho do config pode ser definido com a variável de ambiente
 `EMAIL_RELAY_CONFIG`. O spool e a chave sempre ficam **ao lado** do config.
@@ -25,6 +26,7 @@ O caminho do config pode ser definido com a variável de ambiente
   "web_listen_port": 8501,
   "max_message_size_mb": 25,
   "max_attempts": 8,
+  "language": "pt-BR",
   "accounts": [ "..." ]
 }
 ```
@@ -37,7 +39,28 @@ O caminho do config pode ser definido com a variável de ambiente
 | `web_listen_port` | `8501` | Porta da interface web |
 | `max_message_size_mb` | `25` | Tamanho máximo aceito por mensagem (`552` acima disso) |
 | `max_attempts` | `8` | Tentativas de entrega antes de mover para `spool/dead/` |
+| `language` | `pt-BR` | Idioma da tela web e da TUI: `pt-BR`, `en`, `es`, `zh-Hans` (aceita `pt`, `en-US`, `zh_CN`...). Mude pelo seletor da web, pela aba **Idiomas** ou por `email-relay language en` |
 | `accounts` | `[]` | Contas de envio (gerencie pela tela ou pelo `.txt`) |
+
+## Idiomas (tradução da interface)
+
+O português do Brasil é o idioma de origem: no código, a chave de cada
+frase é o próprio texto em português (`_("Salvar")`), então uma frase sem
+tradução aparece em português, nunca em branco.
+
+| Arquivo | O quê |
+|---|---|
+| `/opt/email-relay/locales/pt-BR.json` | Lista das frases do código (gerada por `tools/extract_strings.py`) |
+| `/opt/email-relay/locales/en.json`, `es.json`, `zh-Hans.json` | Traduções padrão (`{"texto pt": "translation"}`) |
+| `/etc/email-relay/locales/<idioma>.json` | Ajustes do administrador; prevalecem sobre o padrão. Gravado pela aba **Idiomas** com permissão 0600 |
+
+Pela tela web, a aba **Idiomas** mostra cada frase com a situação
+*Padrão*, *Personalizado*, *Falta tradução* ou *Conflito de campos* (a
+tradução precisa ter os mesmos campos `{nome}` do original), permite
+filtrar, salvar, restaurar o padrão, baixar o `.json` e enviar um `.json`
+revisado (com confirmação antes de aplicar). Para manter um ajuste no
+repositório, copie o conteúdo de `<pasta do config>/locales/<idioma>.json`
+para `locales/<idioma>.json` do projeto.
 
 Mudanças em `accounts` são relidas pelo serviço em execução; mudanças em
 `listen_*`/`web_listen_*` exigem reiniciar os serviços

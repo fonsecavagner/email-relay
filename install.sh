@@ -37,6 +37,7 @@ PORT=25
 HOST="0.0.0.0"
 WEB_HOST="0.0.0.0"
 WEB_PORT=8501
+LANGUAGE_CODE="pt-BR"
 STOP_POSTFIX=1
 START_SERVICE=1
 UNINSTALL=0
@@ -52,6 +53,7 @@ usage() {
     echo "  --host ENDERECO    endereco de escuta SMTP (padrao: 0.0.0.0 = localhost + rede local)"
     echo "  --web-host ENDERECO endereco de escuta web (padrao: 0.0.0.0 = localhost + rede local)"
     echo "  --web-port N       porta da interface web (padrao: 8501)"
+    echo "  --language CODIGO  idioma da interface: pt-BR, en, es ou zh-Hans (padrao: pt-BR)"
     echo "  --no-stop-postfix  nao para/desabilita o Postfix (porta 25 ocupada falhara)"
     echo "  --no-start         instala mas nao inicia o servico"
     echo "  --reinstall        recria o venv do zero"
@@ -66,6 +68,7 @@ while [ $# -gt 0 ]; do
         --host) HOST="${2:?--host precisa de um valor}"; HOST_SET="$HOST"; shift 2 ;;
         --web-host) WEB_HOST="${2:?--web-host precisa de um valor}"; WEB_HOST_SET="$WEB_HOST"; shift 2 ;;
         --web-port) WEB_PORT="${2:?--web-port precisa de um valor}"; WEB_PORT_SET="$WEB_PORT"; shift 2 ;;
+        --language) LANGUAGE_CODE="${2:?--language precisa de um valor}"; shift 2 ;;
         --no-stop-postfix) STOP_POSTFIX=0; shift ;;
         --no-start) START_SERVICE=0; shift ;;
         --no-https) HTTPS=0; shift ;;
@@ -83,6 +86,10 @@ esac
 if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
     echo "Porta invalida: $PORT" >&2; exit 2
 fi
+case "$LANGUAGE_CODE" in
+    pt-BR|en|es|zh-Hans) ;;
+    *) echo "Idioma invalido: $LANGUAGE_CODE (use pt-BR, en, es ou zh-Hans)" >&2; exit 2 ;;
+esac
 case "$WEB_PORT" in
     ''|*[!0-9]*) echo "Porta web invalida: $WEB_PORT" >&2; exit 2 ;;
 esac
@@ -126,7 +133,7 @@ install_code() {
     local f
     for f in main.py config.py relay.py tui.py login_guard.py test_e2e.py test_webui.py README.md \
              webui.py web_launcher.py sendmail_local.py mailq_local.py test_hardening.py \
-             test_fixes.py test_tui.py requirements.txt email-relay.service email-relay-web.service install.sh modelo-conta-oauth2.txt \
+             test_fixes.py test_tui.py i18n.py requirements.txt email-relay.service email-relay-web.service install.sh modelo-conta-oauth2.txt \
              LICENSE CITATION.cff CONTRIBUTING.md SECURITY.md CHANGELOG.md \
              scripts/publish_site.sh; do
         if [ -f "${src_dir}/${f}" ]; then
@@ -151,6 +158,13 @@ install_code() {
     if [ -d "${src_dir}/docs" ]; then
         rm -rf "${INSTALL_DIR}/docs"
         cp -R "${src_dir}/docs" "${INSTALL_DIR}/docs"
+    fi
+    # catálogos de idioma (traduções padrão; os ajustes do administrador
+    # ficam em ${CONFIG_DIR}/locales/)
+    if [ -d "${src_dir}/locales" ]; then
+        rm -rf "${INSTALL_DIR}/locales"
+        cp -R "${src_dir}/locales" "${INSTALL_DIR}/locales"
+        chmod -R a+rX "${INSTALL_DIR}/locales"
     fi
     if [ -f "${src_dir}/LICENSE" ]; then
         install -m 0644 "${src_dir}/LICENSE" "${INSTALL_DIR}/LICENSE"
@@ -198,6 +212,7 @@ init_config() {
   "web_listen_port": ${WEB_PORT},
   "max_message_size_mb": 25,
   "max_attempts": 8,
+  "language": "${LANGUAGE_CODE}",
   "accounts": []
 }
 EOF

@@ -144,6 +144,7 @@ pertencente a `emailrelay`) não é legível e o `mailq` avisa para rodar com
 | `main.py flush` | Força a entrega imediata da fila (zera o backoff de todas) |
 | `main.py purge [--dead] [--new] [--yes]` | Limpa a fila (padrão: só `dead/`; pede confirmação sem `--yes`) |
 | `main.py retry ID` | Torna **uma** mensagem devida agora (tira de `dead/` se preciso) |
+| `main.py language [IDIOMA]` | Mostra ou define o idioma da interface: `pt-BR`, `en`, `es`, `zh-Hans` (sem argumento, lista) |
 
 `CONTA` pode ser o nome, o usuário ou o `id` da conta; sem argumento, usa-se a
 conta padrão (ou a primeira ativa). O caminho do config é definido pela
@@ -153,9 +154,21 @@ no serviço, `/etc/email-relay/config.json`).
 ### Interface web (Streamlit, porta 8501)
 
 Além da tela em modo texto, há uma interface web amigável em
-`https://127.0.0.1:8501` (e no IP da rede local) com abas **Contas**, **Fila**,
-**Importar (.txt)**, **Rede** e **Ajuda**, que lê/grava o mesmo `config.json`
-e opera a mesma fila.
+`https://127.0.0.1:8501` (e no IP da rede local) com abas **Início**, **Contas**,
+**Adicionar conta**, **Fila**, **Histórico**, **Configurações**, **Idiomas** e
+**Ajuda**, que lê/grava o mesmo `config.json` e opera a mesma fila.
+
+### Idioma da interface (web e tela em modo texto)
+
+O seletor de idioma fica no topo da tela web (e no login): português do Brasil,
+inglês, espanhol e chinês simplificado. A escolha fica em `language` no
+config e vale também para `relay ui`. Para trocar os textos, use a aba
+**Idiomas**: escolha o idioma, procure a frase, mude a coluna *Tradução* e
+clique em **Salvar traduções** (gravado em
+`/etc/email-relay/locales/<idioma>.json`); **Restaurar padrão** desfaz os
+ajustes, e **Baixar .json** / **Enviar .json** servem para revisar fora da
+tela ou levar as traduções para outro servidor. As traduções precisam manter
+os campos entre chaves (`{n}`, `{path}`...) do original.
 
 Ela roda como **serviço separado** (`email-relay-web.service`), então pode ser
 ligada/desligada **sem afetar o daemon principal** da porta 25:
@@ -230,7 +243,8 @@ mudança de `listen_host`/`listen_port`, sim).
 
 ## A tela de configuração (`ui`)
 
-A tela segue o mesmo modelo da interface web: cinco abas no topo —
+A tela sai no idioma escolhido no config (mesmo `language` da web). A tela
+segue o mesmo modelo da interface web: cinco abas no topo —
 **1 Início**, **2 Contas**, **3 Fila**, **4 Histórico** e **5 Ajuda**. A
 linha de botões mostra sempre as funções da aba atual.
 
