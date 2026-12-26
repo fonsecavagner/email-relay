@@ -2,6 +2,9 @@
 Description=Email Relay — interface web (Streamlit, porta 8501)
 After=network-online.target email-relay.service
 Wants=network-online.target
+# Limita reinícios seguidos (config quebrada não gira em fio quente).
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -18,6 +21,13 @@ Environment=EMAIL_RELAY_CONFIG=/etc/email-relay/config.json
 ExecStart=/opt/email-relay/.venv/bin/python web_launcher.py
 Restart=on-failure
 RestartSec=3
+# Endurecimento do processo da tela. NoNewPrivileges NÃO entra aqui: a aba
+# Rede usa um sudoers restrito para reiniciar os dois serviços.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+UMask=0077
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=email-relay-web

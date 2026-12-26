@@ -5,3 +5,7 @@
 *.txt text eol=lf
 *.service text eol=lf
 LICENSE text eol=lf
+
+# Cintura de segurança: mesmo que site/ entre por engano, git archive o omite.
+/site/ export-ignore
+/site/** export-ignore

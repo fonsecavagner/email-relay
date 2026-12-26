@@ -66,6 +66,16 @@ def main() -> None:
         "minimal",
         "--theme.primaryColor",
         "#2F6FDB",
+        # Segurança explícita (padrões do Streamlit, fixados para não mudarem
+        # numa atualização): proteção XSRF em formulários/websocket e CORS.
+        "--server.enableXsrfProtection",
+        "true",
+        "--server.enableCORS",
+        "true",
+        "--server.runOnSave",
+        "false",
+        "--server.maxMessageSize",
+        "16",
     ]
     cfg = resolve_config_path()
     cert, key = cfg.parent / "web.crt", cfg.parent / "web.key"
@@ -74,7 +84,13 @@ def main() -> None:
     except Exception:
         https = True
     if https and cert.is_file() and key.is_file():
+        if key.stat().st_mode & 0o077:
+            print(f"AVISO: {key} legível por outros usuários (modo {oct(key.stat().st_mode & 0o777)}); "
+                  f"use: chmod 600 {key}", file=sys.stderr)
         argv += ["--server.sslCertFile", str(cert), "--server.sslKeyFile", str(key)]
+    elif https:
+        print("AVISO: web_https ligado, mas web.crt/web.key não existem; a tela sobe em HTTP.",
+              file=sys.stderr)
     # Mantem o diretorio de trabalho no projeto (imports relativos da webui).
     os.chdir(HERE)
     print(f"Email Relay web: escutando em {host}:{port} (config)", flush=True)

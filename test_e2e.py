@@ -178,10 +178,16 @@ def main():
     try:
         assert wait_port(2525), "relay não subiu na porta 2525"
         # Escuta em 0.0.0.0: deve aceitar tanto via loopback quanto via IP local.
+        from config import DEFAULT_DATA
+        from relay import client_allowed
         local_ips = []
         try:
             for fam, _t, _p, _c, sa in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-                if sa[0] and not sa[0].startswith("127."):
+                # Só IPs aceitos por padrão (redes privadas): em CI/containers o
+                # IP costuma ser link-local (169.254/16), fora de allowed_networks,
+                # e o "554" nesse caso é o comportamento correto.
+                if sa[0] and not sa[0].startswith("127.") \
+                        and client_allowed(sa[0], DEFAULT_DATA["allowed_networks"]):
                     local_ips.append(sa[0])
         except OSError:
             pass

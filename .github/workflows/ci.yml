@@ -2,25 +2,94 @@ name: CI
 
 on:
   push:
+    branches: ["**"]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  python:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt ruff bandit
+      - name: Compilar
+        run: python -m py_compile main.py config.py relay.py tui.py webui.py web_launcher.py login_guard.py sendmail_local.py mailq_local.py test_e2e.py test_webui.py test_fixes.py test_hardening.py
+      - name: Lint (erros de importacao/nome)
+        run: ruff check --select E9,F63,F7,F82,F821 .
+      - name: Teste ponta a ponta (provedor falso local)
+        run: python test_e2e.py
+      - name: Testes de regressao
+        run: python test_fixes.py
+      - name: Testes de seguranca/estabilidade
+        run: python test_hardening.py
+      - name: Teste da interface web (Streamlit AppTest, sem servidor)
+        run: python test_webui.py
+
+  security:
+    name: Analise estatica
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Instalar dependencias
-        run: pip install -r requirements.txt
-      - name: Compilar
-        run: python3 -m py_compile main.py config.py relay.py tui.py webui.py web_launcher.py test_e2e.py test_webui.py test_fixes.py
-      - name: Teste ponta a ponta (provedor falso local)
-        run: python3 test_e2e.py
-      - name: Testes de regressao
-        run: python3 test_fixes.py
-      - name: Teste da interface web (Streamlit AppTest, sem servidor)
-        run: python3 test_webui.py
-      - name: Sintaxe do instalador
-        run: bash -n install.sh
+      - run: pip install bandit shellcheck-py
+      - name: Bandit (severidade alta reprova)
+        run: bandit -q -lll -r . -x ./.venv
+      - name: ShellCheck
+        run: |
+          bash -n install.sh scripts/publish_site.sh
+          shellcheck -S warning install.sh scripts/publish_site.sh
+
+  site:
+    name: Site (branch gh-pages)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      # O site fica fora do main (de proposito). Validamos o que foi publicado.
+      - name: Site fora do branch principal
+        run: |
+          test ! -e site && echo "ok: site/ nao esta no main"
+          grep -q '^/site/$' .gitignore
+          grep -q '/site/\*\* export-ignore' .gitattributes
+          bash -n scripts/publish_site.sh
+      - name: Baixar gh-pages (se publicado)
+        run: |
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch --depth=1 origin gh-pages
+            mkdir -p "$RUNNER_TEMP/site" && git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/site"
+            echo "SITE=$RUNNER_TEMP/site" >> "$GITHUB_ENV"
+          else
+            echo "gh-pages ainda nao publicado; pulando validacao do site"
+          fi
+      - name: Validar site publicado
+        if: env.SITE != ''
+        run: |
+          set -euo pipefail
+          node --check "$SITE/theme.js"
+          grep -q 'pix@vagnerfonseca.com.br' "$SITE/index.html"
+          grep -q 'Se você gostou do projeto, me pague uma pizza.' "$SITE/index.html"
+          grep -q 'github.com/fonsecavagner/email-relay' "$SITE/index.html"
+          ! grep -rq 'synapse' "$SITE"
+          test -f "$SITE/.nojekyll"
+          echo "site OK"

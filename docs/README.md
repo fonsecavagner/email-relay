@@ -16,6 +16,8 @@ Copyright (C) 2026 Vagner Fonseca <vagner@vagner.net.br>
 | [05 — Operação e troubleshooting](05-operacao.md) | Logs (journal + `/var/log/mail.log` via rsyslog), spool/`dead`, `flush`/`purge`/`retry`, backoff, erro permanente, problemas comuns, backup/restauração e atualização |
 | [06 — Segurança](06-seguranca.md) | Modelo de confiança do relay local, segredos em repouso, privilégio mínimo na porta 25 |
 | [07 — Desenvolvimento](07-desenvolvimento.md) | Estrutura do repositório, testes, convenções e como publicar uma versão |
+| [09 — Site (GitHub Pages)](09-site.md) | Página de apresentação publicada pelo branch `gh-pages`, fora do download do código, com tema claro/escuro |
+| [10 — Apoie o projeto](10-apoio.md) | Como contribuir e apoiar (Pix) |
 
 Arquivos relacionados: `modelo-conta-oauth2.txt` (modelo de importação),
 `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md` e `LICENSE`

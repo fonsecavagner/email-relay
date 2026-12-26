@@ -28,3 +28,7 @@ contas*.txt
 # Logs e temporarios
 *.log
 /tmp/
+
+# Site institucional: NÃO entra no branch main (fica fora dos downloads).
+# Ele é publicado só no branch `gh-pages` por scripts/publish_site.sh.
+/site/

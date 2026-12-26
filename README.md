@@ -6,6 +6,13 @@
 > de contas via `.txt`, configuração, operação/troubleshooting, segurança e
 > desenvolvimento.
 
+> **Site:** [fonsecavagner.github.io/email-relay](https://fonsecavagner.github.io/email-relay/)
+> (publicado pelo branch `gh-pages`; a pasta `site/` fica fora do download do código).
+
+> **Apoie o projeto:** Se você gostou do projeto, me pague uma pizza.
+> O Email Relay é livre e continua evoluindo com contribuições de quem usa. Sua contribuição é bem vinda.
+> Pix: `pix@vagnerfonseca.com.br`
+
 
 Servidor SMTP **local** para as aplicações da máquina entregarem e-mail sem
 falar direto com o provedor. Ele recebe as mensagens na porta **25**
@@ -404,3 +411,32 @@ SPDX correspondente.
   config/spool; duas instâncias disputariam a mesma fila.
 - Mensagens em `spool/dead/` **não** são reenviadas automaticamente: corrija a
   conta e rode `retry ID` (ou mova os arquivos de `dead/` para `new/`).
+
+## Site institucional
+
+A página de apresentação fica em `site/` (HTML/CSS/JS sem dependências, com
+tema **automático/claro/escuro**) e é publicada pelo Git no branch `gh-pages`
+deste repositório — em `https://fonsecavagner.github.io/email-relay/`.
+
+Ela **não faz parte do código**: `site/` está no `.gitignore` e no
+`.gitattributes` (`export-ignore`), então `git clone`, "Download ZIP" e
+`git archive`/releases não recebem o site. Para publicar depois de editar:
+
+```bash
+scripts/publish_site.sh --dry-run   # confere
+scripts/publish_site.sh             # publica em origin/gh-pages
+```
+
+E, uma única vez, no GitHub: **Settings → Pages → Source: Deploy from a
+branch → `gh-pages` / (root)**. Detalhes em
+[docs/09-site.md](docs/09-site.md).
+
+## Apoie o projeto
+
+Se você gostou do projeto, me pague uma pizza.
+
+O Email Relay é livre e continua evoluindo com contribuições de quem usa. Sua contribuição é bem vinda.
+
+**Pix: pix@vagnerfonseca.com.br**
+
+Veja também [docs/10-apoio.md](docs/10-apoio.md).

@@ -25,7 +25,6 @@
 # Para voltar ao Postfix: sudo ./install.sh --uninstall
 set -euo pipefail
 
-APP_NAME="email-relay"
 SERVICE_USER="emailrelay"
 INSTALL_DIR="/opt/email-relay"
 CONFIG_DIR="/etc/email-relay"
@@ -125,10 +124,11 @@ install_code() {
     mkdir -p "${INSTALL_DIR}"
     # copia apenas os arquivos do projeto (nao copia .venv/spool antigos)
     local f
-    for f in main.py config.py relay.py tui.py test_e2e.py test_webui.py README.md \
-             webui.py web_launcher.py sendmail_local.py mailq_local.py \
+    for f in main.py config.py relay.py tui.py login_guard.py test_e2e.py test_webui.py README.md \
+             webui.py web_launcher.py sendmail_local.py mailq_local.py test_hardening.py \
              test_fixes.py requirements.txt email-relay.service email-relay-web.service install.sh modelo-conta-oauth2.txt \
-             LICENSE CITATION.cff CONTRIBUTING.md SECURITY.md CHANGELOG.md; do
+             LICENSE CITATION.cff CONTRIBUTING.md SECURITY.md CHANGELOG.md \
+             scripts/publish_site.sh; do
         if [ -f "${src_dir}/${f}" ]; then
             install -m 0644 "${src_dir}/${f}" "${INSTALL_DIR}/${f}"
         fi
@@ -137,12 +137,16 @@ install_code() {
     [ -f "${INSTALL_DIR}/sendmail_local.py" ] && chmod 0755 "${INSTALL_DIR}/sendmail_local.py" || true
     [ -f "${INSTALL_DIR}/mailq_local.py" ] && chmod 0755 "${INSTALL_DIR}/mailq_local.py" || true
     [ -f "${INSTALL_DIR}/web_launcher.py" ] && chmod 0755 "${INSTALL_DIR}/web_launcher.py" || true
+    if [ -f "${src_dir}/scripts/publish_site.sh" ]; then
+        mkdir -p "${INSTALL_DIR}/scripts"
+        install -m 0755 "${src_dir}/scripts/publish_site.sh" "${INSTALL_DIR}/scripts/publish_site.sh"
+    fi
     rm -rf "${INSTALL_DIR}/idle"
-    cp -r "${src_dir}/idle" "${INSTALL_DIR}/idle"
+    cp -R "${src_dir}/idle" "${INSTALL_DIR}/idle"
     # documentacao e licenca acompanham a instalacao
     if [ -d "${src_dir}/docs" ]; then
         rm -rf "${INSTALL_DIR}/docs"
-        cp -r "${src_dir}/docs" "${INSTALL_DIR}/docs"
+        cp -R "${src_dir}/docs" "${INSTALL_DIR}/docs"
     fi
     if [ -f "${src_dir}/LICENSE" ]; then
         install -m 0644 "${src_dir}/LICENSE" "${INSTALL_DIR}/LICENSE"
@@ -328,6 +332,8 @@ install_unit() {
 Description=Email Relay (SMTP ${HOST}:${PORT} -> Microsoft 365 / Google / SMTP)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -345,6 +351,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+UMask=0077
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ReadWritePaths=${CONFIG_DIR} -${DROP_DIR}
 StandardOutput=journal
 StandardError=journal
@@ -373,6 +381,9 @@ install_web_unit() {
 Description=Email Relay - interface web (Streamlit, porta ${WEB_PORT})
 After=network-online.target ${UNIT_NAME}
 Wants=network-online.target
+# Limita reinícios seguidos (config quebrada não gira em fio quente).
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -383,6 +394,13 @@ Environment=EMAIL_RELAY_CONFIG=${CONFIG_DIR}/config.json
 ExecStart=${INSTALL_DIR}/.venv/bin/python web_launcher.py
 Restart=on-failure
 RestartSec=3
+# Endurecimento da tela. NoNewPrivileges NAO entra: a aba Rede usa o sudoers
+# restrito (restart/stop/start dos dois servicos) instalado por este script.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+UMask=0077
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=email-relay-web
@@ -400,9 +418,8 @@ install_web_sudoers() {
     # Regra minima: somente restart/stop/start destes dois units, sem senha,
     # executado como o usuario do servico (sem virar root).
     # Sem isto, os botoes de servico da web falham e o erro e mostrado na tela.
-    local sysctl_bin sudo_bin
+    local sysctl_bin
     sysctl_bin="$(command -v systemctl || echo /usr/bin/systemctl)"
-    sudo_bin="$(command -v sudo || echo /usr/bin/sudo)"
     log "Instalando sudoers restrito ${SUDOERS_PATH} (aba Rede pode reiniciar os servicos) ..."
     cat > "${SUDOERS_PATH}" <<EOFSUDO
 # Email Relay: a interface web (usuario ${SERVICE_USER}) pode apenas
@@ -426,8 +443,8 @@ EOFSUDO
 start_web_service() {
     systemctl enable "${WEB_UNIT_NAME}" >/dev/null 2>&1 || true
     systemctl restart "${WEB_UNIT_NAME}" || warn "Falha ao iniciar ${WEB_UNIT_NAME}. Veja: journalctl -u ${WEB_UNIT_NAME} -xe"
-    local i
-    for i in $(seq 1 15); do
+
+    for _ in $(seq 1 15); do
         if systemctl is-active --quiet "${WEB_UNIT_NAME}"; then
             break
         fi
@@ -493,7 +510,7 @@ port_in_use_by_other() {
         local holders
         holders="$(ss -ltnp 2>/dev/null | awk -v p=":${PORT}\$" '$0 ~ p {print}' || true)"
         [ -n "${holders}" ] || return 1
-        if printf '%s' "${holders}" | grep -q "email-relay\|main.py"; then
+        if grep -q "email-relay\|main.py" <<< "${holders}"; then
             return 1
         fi
         return 0
@@ -520,8 +537,8 @@ stop_postfix() {
 start_service() {
     systemctl enable "${UNIT_NAME}" >/dev/null 2>&1 || true
     systemctl restart "${UNIT_NAME}" || die "Falha ao iniciar ${UNIT_NAME}. Veja: journalctl -u ${UNIT_NAME} -xe"
-    local i
-    for i in $(seq 1 15); do
+
+    for _ in $(seq 1 15); do
         if systemctl is-active --quiet "${UNIT_NAME}"; then
             break
         fi
@@ -540,8 +557,8 @@ h=d.get("listen_host","0.0.0.0")
 print("127.0.0.1" if h in ("0.0.0.0","::","") else h, d.get("listen_port",25))' "${CONFIG_DIR}/config.json")
     log "Testando entrega local em ${HOST}:${PORT} ..."
     # o bind pode demorar alguns instantes apos o start: tenta por ate ~15s
-    local attempt
-    for attempt in $(seq 1 15); do
+
+    for _ in $(seq 1 15); do
         if "${INSTALL_DIR}/.venv/bin/python" - "${HOST}" "${PORT}" <<'PYEOF'
 import smtplib, sys
 host, port = sys.argv[1], int(sys.argv[2])
