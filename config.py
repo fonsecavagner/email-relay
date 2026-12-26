@@ -95,6 +95,7 @@ DEFAULT_DATA = {
     "web_idle_minutes": 10,        # logout por inatividade na web
     "web_https": True,             # usa web.crt/web.key se existirem
     "web_theme": "dark",           # tema da interface web: dark | light
+    "language": "pt-BR",           # idioma da interface: pt-BR | en | es | zh-Hans
     "accounts": [],
 }
 

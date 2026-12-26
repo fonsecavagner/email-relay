@@ -5,12 +5,13 @@
 
 Cobre o caminho que quebrava a tela: conta cadastrada mas nenhuma marcada
 como padrao (is_default=False) — a selecao inicial nao pode lancar
-StopIteration. Tambem exercita config vazia e conta padrao explicita.
+StopIteration. Tambem exercita config vazia, conta padrao explicita e a
+traducao (pt-BR, en, es, zh-Hans).
 
 Cada cenario roda num processo filho proprio: o ConfigStore da web e
 cacheado por recurso (@st.cache_resource) e a chave de segredos pertence ao
 config de cada cenario, entao reaproveitar o processo misturaria lojas.
-Uso: .venv/bin/python test_webui.py [cenario]
+Uso: .venv/bin/python test_webui.py [cenario] [idioma]
 """
 import os
 import subprocess
@@ -21,10 +22,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-SCENARIOS = ("sem-padrao", "vazio", "com-padrao")
+SCENARIOS = ("sem-padrao", "vazio", "com-padrao", "login")
+LANGUAGES = ("pt-BR", "en", "es", "zh-Hans")
+# rotulo do campo de destino do teste em cada idioma (locales/<idioma>.json)
+DESTINO = {"pt-BR": "Enviar teste para", "en": "Send test to",
+           "es": "Enviar prueba a", "zh-Hans": "发送测试邮件至"}
 
 
-def _run_scenario(name: str) -> int:
+def _run_scenario(name: str, language: str = "pt-BR") -> int:
     """Roda UM cenario neste processo (filho). Retorna 0 se a tela abriu."""
     cfg = Path(os.environ["WEBUI_TEST_CONFIG"])
     # A webui resolve o config por EMAIL_RELAY_CONFIG: aponta para o
@@ -35,7 +40,7 @@ def _run_scenario(name: str) -> int:
     store = ConfigStore(str(cfg))
 
     hashed = hash_password("senha-de-teste")
-    store.update_settings(web_password=hashed)
+    store.update_settings(web_password=hashed, language=language)
 
     def add(**overrides):
         acc = new_account()
@@ -60,7 +65,7 @@ def _run_scenario(name: str) -> int:
     elif name == "com-padrao":
         add(name="Segunda", username="segunda@empresa.com.br", is_default=False)
         add(name="Padrao", username="padrao@empresa.com.br", is_default=True)
-    elif name == "vazio":
+    elif name in ("vazio", "login"):
         pass
     else:
         print(f"cenario desconhecido: {name}")
@@ -69,43 +74,86 @@ def _run_scenario(name: str) -> int:
     from streamlit.testing.v1 import AppTest
 
     at = AppTest.from_file(str(HERE / "webui.py"), default_timeout=60)
+    if name == "login":
+        # sem sessao: a tela de login (seletor de idioma + senha) tem que abrir,
+        # trocar de idioma e deixar entrar com a senha
+        at.run(timeout=60)
+        if at.exception:
+            print(f"[login] EXCECAO na tela de login: {[e.value for e in at.exception]}")
+            return 1
+        picker = [s for s in at.selectbox if s.label in ("Idioma", "Language")]
+        if not picker:
+            print(f"[login] seletor de idioma ausente: {[s.label for s in at.selectbox]!r}")
+            return 1
+        picker[0].select("en").run(timeout=60)
+        if at.exception:
+            print(f"[login/en] EXCECAO: {[e.value for e in at.exception]}")
+            return 1
+        senha = [t for t in at.text_input if t.label == "Admin password"]
+        if not senha:
+            print(f"[login/en] campo de senha em ingles nao encontrado: "
+                  f"{[t.label for t in at.text_input]!r}")
+            return 1
+        senha[0].set_value("senha-de-teste")
+        at.button[0].click().run(timeout=60)  # formulário: os dois juntos
+        if at.exception:
+            print(f"[login/en] EXCECAO ao entrar: {[e.value for e in at.exception]}")
+            return 1
+        tabs = [t.label for t in at.tabs]
+        if "Languages" not in tabs:
+            print(f"[login/en] nao entrou (abas: {tabs!r})")
+            return 1
+        print(f"[ok] cenario 'login': tela de login em en, troca e entrada")
+        return 0
     at.session_state["auth"] = hashed  # ja autenticado
     at.run(timeout=60)
     if at.exception:
-        print(f"[{name}] EXCECAO na tela:")
+        print(f"[{name}/{language}] EXCECAO na tela:")
         for exc in at.exception:
             for line in (getattr(exc, "stack_trace", None) or [str(exc)]):
                 print("   ", line)
         return 1
     titles = [t.value or "" for t in at.title]
     if not any("Email Relay" in t for t in titles):
-        print(f"[{name}] titulo nao renderizou: {titles!r}")
+        print(f"[{name}/{language}] titulo nao renderizou: {titles!r}")
         return 1
-    destinos = [t for t in at.text_input if t.label == "Enviar teste para"]
+    if language != "pt-BR":
+        # os rotulos das abas tem que ser os do catalogo do idioma escolhido
+        from i18n import translator_for
+        tr = translator_for(store.path, {"language": language})
+        expected_tabs = [tr.tr(t) for t in ("Início", "Contas", "Adicionar conta", "Fila",
+                                            "Histórico", "Configurações", "Idiomas", "Ajuda")]
+        tabs = [t.label for t in at.tabs]
+        if tabs != expected_tabs:
+            print(f"[{name}/{language}] abas fora do catalogo: {tabs!r} != {expected_tabs!r}")
+            return 1
+    destinos = [t for t in at.text_input if t.label == DESTINO[language]]
     if not destinos:
-        print(f"[{name}] campo 'Enviar teste para' nao encontrado")
+        print(f"[{name}/{language}] campo {DESTINO[language]!r} nao encontrado: "
+              f"{[t.label for t in at.text_input]!r}")
         return 1
     if name == "com-padrao":
         destinos[0].set_value("outro@exemplo.com").run(timeout=60)
         if at.exception:
             print("[com-padrao] EXCECAO ao trocar o destino do teste")
             return 1
-    print(f"[ok] cenario '{name}': tela abre sem excecao")
+    print(f"[ok] cenario '{name}' ({language}): tela abre sem excecao")
     return 0
 
 
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] in SCENARIOS:
-        return _run_scenario(sys.argv[1])
+        return _run_scenario(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "pt-BR")
 
     failures = []
-    for name in SCENARIOS:
+    runs = [(name, "pt-BR") for name in SCENARIOS] + [("sem-padrao", lang) for lang in LANGUAGES[1:]]
+    for name, lang in runs:
         tmp = Path(tempfile.mkdtemp(prefix="webui-test-"))
         cfg = tmp / "config.json"
         env = dict(os.environ, WEBUI_TEST_CONFIG=str(cfg))
         env.pop("EMAIL_RELAY_CONFIG", None)
         proc = subprocess.run(
-            [sys.executable, str(HERE / "test_webui.py"), name],
+            [sys.executable, str(HERE / "test_webui.py"), name, lang],
             cwd=str(HERE),
             env=env,
             capture_output=True,
@@ -116,9 +164,9 @@ def main() -> int:
             line for line in (proc.stdout + proc.stderr).splitlines()
             if "missing ScriptRunContext" not in line
         ).strip()
-        print(out[-2000:] if out else f"(sem saida, codigo {proc.returncode})")
+        print(out[-2000:] if out else f"({name}/{lang}: sem saida, codigo {proc.returncode})")
         if proc.returncode != 0:
-            failures.append(name)
+            failures.append(f"{name}/{lang}")
 
     if failures:
         print(f"\nFALHA nos cenarios: {failures}")

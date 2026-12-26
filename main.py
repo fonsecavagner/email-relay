@@ -16,6 +16,7 @@ Comandos:
   python3 main.py purge [--dead] [--new] [--yes] limpa a fila (padrão: só dead; pede confirmação sem --yes)
   python3 main.py retry ID                      torna uma mensagem devida agora (tira de dead/ se preciso)
   python3 main.py list                        lista as contas (segredos mascarados)
+  python3 main.py language [IDIOMA]          mostra/define o idioma da interface (pt-BR, en, es, zh-Hans)
 
 O caminho do config pode ser definido com a variável EMAIL_RELAY_CONFIG.
 Padrão: ~/.config/email-relay/config.json
@@ -319,6 +320,26 @@ def cmd_web(args):
     return subprocess.run(["systemctl", *command, "email-relay-web.service"]).returncode
 
 
+def cmd_language(args):
+    from i18n import LANGUAGES, is_supported, normalize_locale
+
+    if args.code and not is_supported(args.code):
+        print(f"Idioma não reconhecido: {args.code} (use um de: {', '.join(LANGUAGES)})", file=sys.stderr)
+        return 2
+    store = ConfigStore()
+    current = normalize_locale(store.data.get("language"))
+    if not args.code:
+        print(f"Idioma atual: {current} ({LANGUAGES[current]})")
+        print("Disponíveis: " + ", ".join(f"{c} = {n}" for c, n in LANGUAGES.items()))
+        print("Traduções ajustadas (tela web > Idiomas) ficam em " +
+              str(Path(store.path).resolve().parent / "locales"))
+        return 0
+    code = normalize_locale(args.code)
+    store.update_settings(language=code)
+    print(f"Idioma definido: {code} ({LANGUAGES[code]}). A tela web aplica na próxima interação; a TUI, na próxima abertura.")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="email-relay", description="Relay de e-mail local (SMTP -> Microsoft 365 / Google / SMTP)")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -359,6 +380,9 @@ def main(argv=None):
     p_web.add_argument("--random", action="store_true", help="gera e mostra uma senha")
     p_web.add_argument("--stdin", action="store_true", help="lê a senha da entrada padrão")
 
+    p_lang = sub.add_parser("language", help="mostra/define o idioma da interface")
+    p_lang.add_argument("code", nargs="?", help="pt-BR, en, es ou zh-Hans")
+
     args = parser.parse_args(argv)
     handlers = {
         "import-oauth2": cmd_import_oauth2,
@@ -374,6 +398,7 @@ def main(argv=None):
         "validate": cmd_validate,
         "send-test": cmd_send_test,
         "web": cmd_web,
+        "language": cmd_language,
     }
     return handlers[args.command](args)
 

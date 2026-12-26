@@ -76,6 +76,7 @@ aba **Configurações** da web ou `--host 127.0.0.1 --web-host 127.0.0.1`).
 | `--host ENDEREÇO` | Endereço de escuta SMTP (padrão: `0.0.0.0` = localhost + rede local; `127.0.0.1` = só esta máquina) |
 | `--web-host ENDEREÇO` | Endereço de escuta da web (padrão: `0.0.0.0`) |
 | `--web-port N` | Porta da interface web (padrão: `8501`) |
+| `--language CÓDIGO` | Idioma inicial da interface (`pt-BR`, `en`, `es`, `zh-Hans`; padrão: `pt-BR`) — só vale para um config novo |
 | `--no-stop-postfix` | Não para/desabilita o Postfix (útil para testar lado a lado numa porta alta) |
 | `--no-start` | Instala, mas não inicia o serviço |
 | `--reinstall` | Recria o venv do zero |
@@ -92,6 +93,13 @@ git pull
 sudo ./install.sh                 # copia o código novo e reinicia o serviço
 relay status                      # confere (novo comando curto, ver seção 02)
 ```
+
+O instalador também copia os catálogos de tradução para
+`/opt/email-relay/locales/` (idioma de origem `pt-BR.json` + `en`, `es`,
+`zh-Hans`). Os textos ajustados pelo administrador ficam fora do código, em
+`/etc/email-relay/locales/` (um arquivo por idioma), e são preservados na
+atualização. Para trocar o idioma depois: `sudo email-relay language en` ou
+o seletor da tela web.
 
 Se a tela `relay ui` (ou `sudo email-relay ui`) ainda mostrar a versão
 antiga, é porque o `/opt/email-relay` não foi atualizado: rode o

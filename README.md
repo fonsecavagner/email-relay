@@ -164,6 +164,15 @@ config e a mesma fila do daemon. Por padrão escuta em `0.0.0.0:8501`
 (localhost e IP da rede local). A tela abre em **tema escuro**; para usar o
 claro, vá em **Configurações → Aparência → Tema desta tela** (vale ao salvar).
 
+**Idiomas:** português do Brasil, inglês, espanhol e chinês simplificado
+(简体中文). O seletor fica no topo da tela (e no login) e troca na hora; vale
+também para a TUI. A aba **Idiomas** lista as frases com a situação de cada
+uma, deixa editar a tradução e salvar (fica em
+`/etc/email-relay/locales/<idioma>.json`, por cima do padrão), restaurar o
+original e exportar/importar o `.json`. Pela linha de comando:
+`email-relay language en`. Detalhes em
+[docs/04-configuracao.md](docs/04-configuracao.md#idiomas-tradução-da-interface).
+
 A web é um serviço **separado** do relay — desligá-la não afeta a porta 25:
 
 ```bash
@@ -402,6 +411,7 @@ Na instalação como serviço, o exemplo usa `/etc/email-relay/config.json`.
   "web_listen_port": 8501,
   "max_message_size_mb": 25,
   "max_attempts": 8,
+  "language": "pt-BR",
   "accounts": [ "..." ]
 }
 ```
@@ -464,7 +474,8 @@ SPDX correspondente.
 ## Site institucional
 
 A página de apresentação fica em `site/` (HTML/CSS/JS sem dependências, com
-tema **automático/claro/escuro**) e é publicada pelo Git no branch `gh-pages`
+tema **automático/claro/escuro** e os mesmos quatro idiomas — seletor no
+cabeçalho, `?lang=en`, textos em `site/i18n/<idioma>.json`) e é publicada pelo Git no branch `gh-pages`
 deste repositório — em `https://fonsecavagner.github.io/email-relay/`.
 
 Ela **não faz parte do código**: `site/` está no `.gitignore` e no

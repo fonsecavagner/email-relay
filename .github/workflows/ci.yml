@@ -30,7 +30,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt ruff bandit
       - name: Compilar
-        run: python -m py_compile main.py config.py relay.py tui.py webui.py web_launcher.py login_guard.py sendmail_local.py mailq_local.py test_e2e.py test_webui.py test_fixes.py test_hardening.py test_tui.py
+        run: python -m py_compile main.py config.py i18n.py relay.py tui.py webui.py web_launcher.py login_guard.py sendmail_local.py mailq_local.py test_e2e.py test_webui.py test_fixes.py test_hardening.py test_tui.py test_i18n.py tools/extract_strings.py tools/check_locales.py tools/translate_locales.py
       - name: Lint (erros de importacao/nome)
         run: ruff check --select E9,F63,F7,F82,F821 .
       - name: Teste ponta a ponta (provedor falso local)
@@ -41,6 +41,11 @@ jobs:
         run: python test_hardening.py
       - name: Testes da TUI (headless)
         run: python test_tui.py
+      - name: Traducao (catalogos completos, mesmos campos {x})
+        run: |
+          python tools/extract_strings.py --check
+          python tools/check_locales.py
+          python test_i18n.py
       - name: Teste da interface web (Streamlit AppTest, sem servidor)
         run: python test_webui.py
 
@@ -90,6 +95,13 @@ jobs:
         run: |
           set -euo pipefail
           node --check "$SITE/theme.js"
+          node --check "$SITE/i18n.js"
+          for lang in pt-BR en es zh-Hans; do
+            python3 -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); sys.exit(0 if len(d) > 50 else 1)" "$SITE/i18n/$lang.json"
+            grep -q 'pix@vagnerfonseca.com.br' "$SITE/i18n/$lang.json"
+          done
+          grep -q 'Se você gostou do projeto, me pague uma pizza.' "$SITE/i18n/pt-BR.json"
+          grep -q 'data-lang-select' "$SITE/index.html"
           grep -q 'pix@vagnerfonseca.com.br' "$SITE/index.html"
           grep -q 'Se você gostou do projeto, me pague uma pizza.' "$SITE/index.html"
           grep -q 'github.com/fonsecavagner/email-relay' "$SITE/index.html"
