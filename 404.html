@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <title data-i18n="404.title">Página não encontrada — Email Relay</title>
+  <script src="i18n.js" defer></script>
+  <style>
+    :root { color-scheme: light dark; --bg:#f7f9fb; --fg:#0f172a; --soft:#475569; --accent:#0f9d8f; --on-accent:#04121a; }
+    @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#0b1220; --fg:#e6edf6; --soft:#b6c3d5; --accent:#2dd4bf; } }
+    :root[data-theme="dark"] { --bg:#0b1220; --fg:#e6edf6; --soft:#b6c3d5; --accent:#2dd4bf; }
+    body { margin:0; min-height:100dvh; display:grid; place-items:center; padding:2rem; background:var(--bg); color:var(--fg);
+           font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; text-align:center; }
+    .tag { text-transform:uppercase; letter-spacing:.14em; font-size:.76rem; font-weight:800; color:var(--accent); margin:0 0 .8rem; }
+    h1 { font-size:clamp(1.8rem,5vw,2.8rem); margin:0 0 .8rem; letter-spacing:-.02em; }
+    p { color:var(--soft); margin:0 0 1.6rem; }
+    a { display:inline-block; padding:.7rem 1.2rem; border-radius:999px; background:var(--accent); color:var(--on-accent); font-weight:700; text-decoration:none; }
+    .lang { margin-top:1.6rem; }
+    .lang select { font: inherit; padding:.4rem .8rem; border-radius:999px; border:1px solid var(--soft); background:transparent; color:var(--fg); }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="tag" data-i18n="404.tag">Erro 404</p>
+    <h1 data-i18n="404.heading">Página não encontrada.</h1>
+    <p data-i18n="404.text">O endereço acessado não existe neste site.</p>
+    <a id="home" href="./" data-i18n="404.home">Voltar ao início</a>
+    <div class="lang">
+      <select data-lang-select aria-label="Idioma" data-i18n-attr="aria-label" data-i18n="lang.label">
+        <option value="pt-BR" lang="pt-BR">Português</option>
+        <option value="en" lang="en">English</option>
+        <option value="es" lang="es">Español</option>
+        <option value="zh-Hans" lang="zh-Hans">简体中文</option>
+      </select>
+    </div>
+  </main>
+  <script>
+    // Mesmo tema escolhido no site (theme.js) e, em GitHub Pages de projeto
+    // (usuario.github.io/repo/), volta à raiz do site.
+    (function () {
+      try {
+        var theme = window.localStorage.getItem("email-relay-theme");
+        if (theme === "dark" || theme === "light") document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) { /* sem armazenamento */ }
+      var parts = location.pathname.split("/").filter(Boolean);
+      var last = parts[parts.length - 1] || "";
+      if (last.indexOf(".") !== -1) parts.pop();
+      document.getElementById("home").href = "/" + (parts.length ? parts.join("/") + "/" : "");
+    })();
+  </script>
+</body>
+</html>
