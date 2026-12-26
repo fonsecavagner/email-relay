@@ -218,6 +218,12 @@ Os demais comandos seguem o mesmo atalho: `relay validate [CONTA]`,
 `relay send-test [CONTA]`, `relay status`, `relay flush`, `relay retry ID`,
 `relay purge --yes`. Vale também `sudo email-relay <comando>`.
 
+![Aba Início: situação do relay, números de 24 h, último envio e exemplo de configuração](img/tui-inicio.png)
+
+![Aba Fila: grupos Com falha / Aguardando / Enviando, tabela e detalhe com o último erro](img/tui-fila.png)
+
+![Confirmação antes de excluir uma conta (Esc cancela)](img/tui-confirmacao.png)
+
 O servidor em execução **relê o `config.json` quando ele muda** — salvar uma
 conta pela tela ou importar um `.txt` não exige reiniciar o serviço (a
 mudança de `listen_host`/`listen_port`, sim).
