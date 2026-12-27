@@ -19,7 +19,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.10", "3.12"]
+        # 3.11+: a imagem do runner para 3.10 ja traz pacote exigindo
+        # streamlit>=1.69 (Python >=3.11). O programa segue aceitando 3.10
+        # (streamlit 1.52-1.65), mas o CI cobre 3.11 e 3.12.
+        python: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -30,13 +33,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt ruff bandit
       - name: Compilar
-        run: python -m py_compile main.py config.py i18n.py relay.py tui.py webui.py web_launcher.py login_guard.py sendmail_local.py mailq_local.py test_e2e.py test_webui.py test_fixes.py test_hardening.py test_tui.py test_i18n.py tools/extract_strings.py tools/check_locales.py tools/translate_locales.py
+        run: python -m py_compile main.py config.py i18n.py relay.py tui.py webui.py web_launcher.py login_guard.py sendmail_local.py mailq_local.py test_e2e.py test_webui.py test_fixes.py test_relay_bugs.py test_hardening.py test_tui.py test_i18n.py tools/extract_strings.py tools/check_locales.py tools/translate_locales.py
       - name: Lint (erros de importacao/nome)
         run: ruff check --select E9,F63,F7,F82,F821 .
       - name: Teste ponta a ponta (provedor falso local)
         run: python test_e2e.py
       - name: Testes de regressao
         run: python test_fixes.py
+      - name: Regressoes da fila
+        run: python test_relay_bugs.py
       - name: Testes de seguranca/estabilidade
         run: python test_hardening.py
       - name: Testes da TUI (headless)

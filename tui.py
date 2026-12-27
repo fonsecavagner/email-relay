@@ -60,7 +60,7 @@ from config import (
     validate_account,
 )
 
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.7.2"
 GOOGLE_REDIRECT = "http://localhost:53682/"
 MIN_H, MIN_W = 20, 72
 _translator = None
@@ -266,7 +266,7 @@ class RelayTUI:
         }
         _ACCOUNT_STATE_LABELS = {
             "ativa": t("ativa"), "incompleta": t("incompleta"), "pausada": t("pausada"),
-            "não salva": t("não salva"),
+            "não salva": t("não salva"), "segredo ilegível": t("segredo ilegível"),
         }
         _ACCOUNT_PROBLEM_LABELS = {
             "Servidor SMTP (host) vazio.": t("Servidor SMTP (host) vazio."),
@@ -359,6 +359,7 @@ class RelayTUI:
 
         self.sel = 0 if store.accounts else 0  # índice na lista (len(rows) = "+ Nova conta")
         self.editing = None
+        self.editing_secret_error = ""
         self.editing_id = None
         self._snap = {}
         self._load_selection(self.sel)
@@ -402,9 +403,9 @@ class RelayTUI:
         rows = []
         term = self.accounts_search.lower()
         for idx, stored in enumerate(self.store.accounts):
-            plain = self.store.decrypted(stored)
+            plain, error = self.store.safe_decrypted(stored)
             label = stored.get("name") or stored.get("username") or t("(sem nome)")
-            sym, state = account_state(stored, plain)
+            sym, state = ("warn", "segredo ilegível") if error else account_state(stored, plain)
             hay = " ".join([label, stored.get("username") or "", stored.get("provider") or "", state]).lower()
             if term and term not in hay:
                 continue
@@ -416,10 +417,11 @@ class RelayTUI:
         self.sel = max(0, min(sel, n))
         if self.sel < n:
             stored = self.store.accounts[self.sel]
-            self.editing = self.store.decrypted(stored)
+            self.editing, self.editing_secret_error = self.store.safe_decrypted(stored)
             self.editing_id = stored.get("id")
         else:
             self.editing = new_account()
+            self.editing_secret_error = ""
             self.editing["provider"] = "microsoft365"
             self.editing["auth_method"] = "oauth2"
             self._apply_provider_preset("custom")
@@ -829,7 +831,11 @@ class RelayTUI:
         _sub, _items, counts = self.queue_data()
         history = self._safe_call(lambda: self._spool().history(), []) or []
         accounts = self.store.accounts
-        active = [a for a in accounts if a.get("enabled", True) and not account_problems(self.store.decrypted(a))]
+        active = []
+        for a in accounts:
+            plain, error = self.store.safe_decrypted(a)
+            if not error and a.get("enabled", True) and not account_problems(plain):
+                active.append(a)
         now = self.clock()
         day = [h for h in history if now - float(h.get("when", 0) or 0) < 86400]
         return {
@@ -1298,7 +1304,8 @@ class RelayTUI:
             return
         label = acc.get("name") or acc.get("username") or t("(conta nova)")
         stored = self.store.get(self.editing_id) if self.editing_id else None
-        state = account_state(stored, acc)[1] if stored is not None else "não salva"
+        state = "segredo ilegível" if self.editing_secret_error else (
+            account_state(stored, acc)[1] if stored is not None else "não salva")
         head = t("Conta: {account}", account=short(label, 28))
         on_fields = self.focus == FOCUS_BODY and self.part == "fields"
         self._put(y0, fx, head, self.attr("accent") if on_fields else 0)
@@ -1311,7 +1318,10 @@ class RelayTUI:
         self._put(y0 + 1, fx, short(info, w - fx - 2), self.attr("muted"))
 
         problems = account_problems(normalize_account(acc))
-        if problems:
+        if self.editing_secret_error:
+            self._put(y0 + 2, fx, short(t("{symbol} Segredo ilegível: digite a senha/token de novo e salve (F7).",
+                                         symbol=s["warn"]), w - fx - 2), self.attr("err"))
+        elif problems:
             self._put(y0 + 2, fx, short(t("{symbol} Falta preencher: {problems}", symbol=s["warn"],
                                          problems=" ".join(_problem_text(p) for p in problems)), w - fx - 2),
                       self.attr("warn"))

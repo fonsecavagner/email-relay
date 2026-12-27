@@ -17,7 +17,7 @@ email-relay/
 ├── config.py          # contas, presets, criptografia, OAuth2, parser do .txt,
 │                      #      conexão upstream (preferência IPv4) e validação
 ├── relay.py           # servidor SMTP local, spool em disco, worker de entrega,
-│                      #      retry/backoff, erro permanente -> dead/ e operação da fila
+│                      #      retry/backoff, espera da conta -> dead/, operação da fila
 ├── tui.py             # tela de configuração em modo texto (curses)
 ├── webui.py           # interface web Streamlit (porta 8501; serviço separado; abas Contas/Fila/Importar/Rede/Ajuda)
 ├── web_launcher.py    # sobe o Streamlit lendo web_listen_* do config (unit web)

@@ -4,6 +4,40 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.7.2] - 2026-12-27
+
+### Corrigido
+- Dois workers podiam enviar a mesma mensagem duas vezes: o worker relê a
+  mensagem no disco depois de reservá-la e respeita o `next_retry`.
+- Disco cheio apagava o e-mail guardado na pasta de queda: o arquivo só é
+  removido depois de gravado na fila, ou se for inválido. Se o `.json` não
+  pôde ser gravado, o `.eml` não fica sozinho na fila.
+- Diretório, link ou FIFO `*.msg` travava o worker e ocupava a cota de 100
+  arquivos. Agora são removidos sem bloquear; um que não pode ser removido
+  gera **um** aviso no log, não um por segundo.
+- Segredo ilegível ou erro inesperado deixava a mensagem presa em `cur/`:
+  conta ilegível é ignorada (outras contas enviam), erro inesperado devolve
+  a mensagem à fila e falha no histórico não provoca reenvio.
+- **Tela web e TUI**: conta com segredo ilegível (chave trocada, backup sem
+  `secret.key`) não derruba mais a página inteira. Ela aparece como
+  *segredo ilegível* e pode ser regravada na própria tela; `status`,
+  `validate` e `send-test` mostram uma mensagem clara.
+
+### Alterado
+- Falha da conta não move mais a mensagem para `dead/` na primeira tentativa:
+  ela aguarda até 5 dias (`ACCOUNT_HOLD_SECONDS`), com novas tentativas a cada
+  1 h no máximo. Depois de corrigir a conta, `flush` envia na hora. Isso vale
+  também para "nenhuma conta ativa": a mensagem espera a configuração.
+
+### CI
+- Matriz Python 3.11 e 3.12 (o runner do GitHub para 3.10 falhava por
+  pacote da imagem exigindo `streamlit>=1.69`). O programa continua
+  aceitando 3.10.
+
+### Pendente conhecido
+- Queda brusca do processo entre o provedor aceitar e a gravação de volta da
+  mensagem pode reenviar aos destinatários já entregues.
+
 ## [1.7.1] - 2026-12-26
 
 ### Corrigido

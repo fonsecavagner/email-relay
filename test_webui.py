@@ -22,7 +22,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-SCENARIOS = ("sem-padrao", "vazio", "com-padrao", "login", "somente-leitura")
+SCENARIOS = ("sem-padrao", "vazio", "com-padrao", "login", "somente-leitura", "segredo-ilegivel")
 LANGUAGES = ("pt-BR", "en", "es", "zh-Hans")
 # rotulo do campo de destino do teste em cada idioma (locales/<idioma>.json)
 DESTINO = {"pt-BR": "Enviar teste para", "en": "Send test to",
@@ -65,6 +65,12 @@ def _run_scenario(name: str, language: str = "pt-BR") -> int:
     elif name == "com-padrao":
         add(name="Segunda", username="segunda@empresa.com.br", is_default=False)
         add(name="Padrao", username="padrao@empresa.com.br", is_default=True)
+    elif name == "segredo-ilegivel":
+        add(name="Boa", is_default=False)
+        add(name="Quebrada", username="quebrada@empresa.com.br", is_default=True)
+        broken = next(a for a in store.data["accounts"] if a["name"] == "Quebrada")
+        broken["refresh_token"] = "enc:v1:lixo"
+        store.save()
     elif name in ("vazio", "login", "somente-leitura"):
         pass
     else:
@@ -150,6 +156,35 @@ def _run_scenario(name: str, language: str = "pt-BR") -> int:
         return 0
     at.session_state["auth"] = hashed  # ja autenticado
     at.run(timeout=60)
+    if name == "segredo-ilegivel":
+        # chave trocada/backup sem secret.key: pagina abre, marca a conta e
+        # deixa regravar; as outras contas continuam normais
+        labels = [str(e.value) for e in at.error] + [w.value for w in at.warning]
+        if not any("segredo ilegível" in v for v in labels):
+            print(f"[segredo-ilegivel] aviso ausente: {labels!r}")
+            return 1
+        radios = [r for r in at.radio if r.label == "Contas"]
+        options = [str(o) for o in (radios[0].options if radios else [])]
+        if not any("Quebrada" in o and "segredo ilegível" in o for o in options):
+            print(f"[segredo-ilegivel] rotulo sem marca: {options!r}")
+            return 1
+        # trocar de conta no mesmo AppTest quebra no get_widget_states do
+        # proprio AppTest (chaves do formulario mudam); abre um por conta.
+        for label, index, esperado in (("quebrada", 1, True), ("boa", 0, False)):
+            at2 = AppTest.from_file(str(HERE / "webui.py"), default_timeout=60)
+            at2.session_state["auth"] = hashed
+            at2.session_state["selected"] = store.data["accounts"][index]["id"]
+            at2.run(timeout=60)
+            if at2.exception:
+                print(f"[segredo-ilegivel] EXCECAO na conta {label}: {[e.value for e in at2.exception]}")
+                return 1
+            aviso = any("Segredo desta conta ilegível" in e.value for e in at2.error)
+            if aviso != esperado:
+                print(f"[segredo-ilegivel] conta {label}: aviso={aviso} "
+                      f"({[e.value for e in at2.error]!r})")
+                return 1
+        print("[ok] cenario 'segredo-ilegivel': conta quebrada marcada e regravavel, boa normal")
+        return 0
     if at.exception:
         print(f"[{name}/{language}] EXCECAO na tela:")
         for exc in at.exception:

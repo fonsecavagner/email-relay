@@ -13,7 +13,7 @@ Copyright (C) 2026 Vagner Fonseca <vagner@vagner.net.br>
 | [02 — Uso](02-uso.md) | Como as aplicações enviam, comportamento da fila/retry, comandos da CLI e a tela de configuração |
 | [03 — Importação de contas (.txt)](03-importacao.md) | Modelo do arquivo, chaves, como importar (CLI e tela) e de onde vem o refresh token |
 | [04 — Configuração](04-configuracao.md) | `config.json`, estrutura de conta, provedores Microsoft 365/Google/personalizado, OAuth2 passo a passo |
-| [05 — Operação e troubleshooting](05-operacao.md) | Logs (journal + `/var/log/mail.log` via rsyslog), spool/`dead`, `flush`/`purge`/`retry`, backoff, erro permanente, problemas comuns, backup/restauração e atualização |
+| [05 — Operação e troubleshooting](05-operacao.md) | Logs (journal + `/var/log/mail.log` via rsyslog), spool/`dead`, `flush`/`purge`/`retry`, backoff, espera da conta (5 dias), problemas comuns, backup/restauração e atualização |
 | [06 — Segurança](06-seguranca.md) | Modelo de confiança do relay local, segredos em repouso, privilégio mínimo na porta 25 |
 | [07 — Desenvolvimento](07-desenvolvimento.md) | Estrutura do repositório, testes, convenções e como publicar uma versão |
 | [09 — Site (GitHub Pages)](09-site.md) | Página de apresentação publicada pelo branch `gh-pages`, fora do download do código, com tema claro/escuro |

@@ -565,6 +565,20 @@ class ConfigStore:
             acc[field] = self.secrets.decrypt(acc.get(field) or "")
         return acc
 
+    def safe_decrypted(self, acc_stored) -> tuple[dict, str]:
+        """decrypted() sem levantar: (conta, "") ou (cópia com segredos vazios, erro).
+
+        Segredo ilegível (secret.key trocada, backup sem a chave) não pode
+        derrubar as telas: a conta aparece marcada para regravar a senha/token.
+        """
+        try:
+            return self.decrypted(acc_stored), ""
+        except Exception as exc:  # noqa: BLE001
+            blank = dict(acc_stored)
+            for field in SECRET_FIELDS:
+                blank[field] = ""
+            return blank, type(exc).__name__
+
     def persist_account(self, acc_plain) -> dict:
         """Grava a conta criptografando os segredos. Retorna a cópia gravada."""
         with self.transaction():
