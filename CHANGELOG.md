@@ -29,6 +29,11 @@ o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
   1 h no máximo. Depois de corrigir a conta, `flush` envia na hora. Isso vale
   também para "nenhuma conta ativa": a mensagem espera a configuração.
 
+### CI
+- Matriz Python 3.11 e 3.12 (o runner do GitHub para 3.10 falhava por
+  pacote da imagem exigindo `streamlit>=1.69`). O programa continua
+  aceitando 3.10.
+
 ### Pendente conhecido
 - Queda brusca do processo entre o provedor aceitar e a gravação de volta da
   mensagem pode reenviar aos destinatários já entregues.

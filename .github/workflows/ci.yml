@@ -19,7 +19,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.10", "3.12"]
+        # 3.11+: a imagem do runner para 3.10 ja traz pacote exigindo
+        # streamlit>=1.69 (Python >=3.11). O programa segue aceitando 3.10
+        # (streamlit 1.52-1.65), mas o CI cobre 3.11 e 3.12.
+        python: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
