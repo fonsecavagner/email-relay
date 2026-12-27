@@ -394,8 +394,9 @@ responde `250` somente depois de gravar a mensagem no spool.
 - **Fila:** `flush` força a entrega imediata (zera o backoff); `purge` limpa
   `dead/` por padrão (`--new` inclui pendentes; pede confirmação sem
   `--yes`); `retry ID` devolve uma mensagem ao fluxo (inclusive de `dead/`).
-  Erros permanentes (autenticação, 5xx) vão direto para `dead/` na primeira
-  tentativa. Detalhes na seção 05 da documentação.
+  Falha da conta (token/senha, remetente recusado) segura a mensagem em
+  `new/` (até 1 h entre tentativas, 5 dias no total); recusa definitiva do
+  provedor (5xx) vai direto para `dead/`. Detalhes na seção 05 da documentação.
 
 ## Configuração (config.json)
 

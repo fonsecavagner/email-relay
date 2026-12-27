@@ -112,6 +112,7 @@ def subject_of(raw: bytes) -> str:
 
 class Spool:
     def __init__(self, base: Path):
+        self._drop_warned: set = set()   # avisos ja dados na pasta de queda
         self.base = Path(base)
         for sub in ("", "new", "cur", "dead"):
             folder = self.base / sub
@@ -466,15 +467,36 @@ def send_via_account(acc, meta, raw, rcpts, conns, on_token_refreshed=None) -> d
     return refused
 
 
-def _drop_remove(path: Path) -> None:
-    """Remove uma entrada do drop sem nunca derrubar o worker."""
+def _drop_key(path: Path) -> tuple:
+    try:
+        st = path.lstat()
+        return (path.name, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (path.name, 0, 0)
+
+
+def _drop_remove(path: Path, warned: set | None = None) -> None:
+    """Remove uma entrada do drop sem nunca derrubar o worker.
+
+    O que nao sai (pasta nao vazia...) avisa uma vez so: `warned` guarda as
+    entradas ja avisadas para nao encher o mail.log a cada ciclo (~1 s).
+    """
+    key = _drop_key(path)
     try:
         if path.is_dir() and not path.is_symlink():
             path.rmdir()          # so sai se estiver vazio
         else:
             path.unlink(missing_ok=True)
     except OSError as exc:
-        log.warning("Não foi possível remover %s: %s", path.name, exc)
+        if warned is None or key not in warned:
+            log.warning("Não foi possível remover %s: %s", path.name, exc)
+    finally:
+        if warned is not None:
+            if key in warned and not path.exists():
+                warned.discard(key)
+            elif path.exists():
+                warned.add(key)
+            warned.intersection_update(k for k in warned if (path.parent / k[0]).exists())
 
 
 def ingest_drop(folder, spool: Spool, max_bytes: int, limit=100) -> int:
@@ -486,6 +508,7 @@ def ingest_drop(folder, spool: Spool, max_bytes: int, limit=100) -> int:
     folder = Path(folder)
     if not folder.is_dir():
         return 0
+    warned = getattr(spool, "_drop_warned", None)
     files = []
     for path in sorted(folder.glob("*.msg")):
         try:
@@ -495,7 +518,7 @@ def ingest_drop(folder, spool: Spool, max_bytes: int, limit=100) -> int:
         if stat.S_ISREG(mode):
             files.append(path)
         else:
-            _drop_remove(path)    # diretorio, link ou FIFO: nao ocupa a cota
+            _drop_remove(path, warned)    # diretorio, link ou FIFO: nao ocupa a cota
     count = 0
     for path in files[:limit]:
         try:
@@ -511,11 +534,11 @@ def ingest_drop(folder, spool: Spool, max_bytes: int, limit=100) -> int:
         except OSError as exc:
             log.error("Entrega local ilegível (%s): %s", path.name, exc)
             if exc.errno in (errno.ELOOP, errno.EACCES, errno.EPERM):
-                _drop_remove(path)
+                _drop_remove(path, warned)
             continue
         except Exception as exc:
             log.error("Entrega local descartada (%s): %s", path.name, exc)
-            _drop_remove(path)
+            _drop_remove(path, warned)
             continue
         try:
             spool.enqueue(sender, rcpts, raw)
@@ -526,7 +549,7 @@ def ingest_drop(folder, spool: Spool, max_bytes: int, limit=100) -> int:
             log.error("Entrega local descartada (%s): %s", path.name, exc)
         else:
             count += 1
-        _drop_remove(path)
+        _drop_remove(path, warned)
     return count
 
 
