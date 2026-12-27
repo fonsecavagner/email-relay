@@ -43,19 +43,29 @@ from config import (  # noqa: E402
 )
 
 
+def _plain(store: ConfigStore, acc: dict) -> dict:
+    """Conta com segredos; segredo ilegível encerra com mensagem clara."""
+    plain, error = store.safe_decrypted(acc)
+    if error:
+        print(f"Segredo ilegível na conta '{acc.get('name') or acc.get('username') or acc.get('id')}' "
+              f"({error}): regrave a senha/token na tela (main.py ui) ou na web.", file=sys.stderr)
+        raise SystemExit(2)
+    return plain
+
+
 def _resolve_account(store: ConfigStore, ref):
     if ref:
         acc = store.find(ref)
         if acc is None:
             print(f"Conta não encontrada: {ref}", file=sys.stderr)
             raise SystemExit(2)
-        return store.decrypted(acc)
+        return _plain(store, acc)
     for acc in store.accounts:
         if acc.get("is_default") and acc.get("enabled", True):
-            return store.decrypted(acc)
+            return _plain(store, acc)
     for acc in store.accounts:
         if acc.get("enabled", True):
-            return store.decrypted(acc)
+            return _plain(store, acc)
     print("Nenhuma conta ativa configurada. Abra a tela com: python3 main.py ui", file=sys.stderr)
     raise SystemExit(2)
 
@@ -113,6 +123,8 @@ def cmd_status(args):
     for acc in store.accounts:
         marker = "*" if acc.get("is_default") else " "
         state = "ativa" if acc.get("enabled", True) else "inativa"
+        if store.safe_decrypted(acc)[1]:
+            state += " — SEGREDO ILEGÍVEL: regrave a senha/token"
         print(f"  {marker} {acc.get('name') or '(sem nome)'} <{acc.get('username')}> "
               f"[{PROVIDER_SHORT.get(acc.get('provider'), acc.get('provider'))}] "
               f"{acc.get('host')}:{acc.get('port')} ({acc.get('auth_method')}) {state}")
@@ -138,6 +150,8 @@ def cmd_list(args):
     for acc in store.accounts:
         marker = "*" if acc.get("is_default") else " "
         state = "ativa" if acc.get("enabled", True) else "inativa"
+        if store.safe_decrypted(acc)[1]:
+            state += " — SEGREDO ILEGÍVEL: regrave a senha/token"
         print(f"{marker} {acc.get('id')}")
         print(f"    nome: {acc.get('name') or '-'}  provedor: {PROVIDER_SHORT.get(acc.get('provider'), acc.get('provider'))}")
         print(f"    servidor: {acc.get('host')}:{acc.get('port')} ({acc.get('security')})  usuário: {acc.get('username')}")

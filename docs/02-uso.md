@@ -118,11 +118,9 @@ pertencente a `emailrelay`) não é legível e o `mailq` avisa para rodar com
 - Cada mensagem é tentada primeiro pela conta correspondente ao remetente,
   depois pela conta padrão e depois pelas demais ativas.
 - Falhas entram em **retry com backoff exponencial** (30s, 2min, 10min, 30min,
-  1h, 2h, 4h…), até `max_attempts` (padrão 8). Erros **permanentes** de
-  autenticação/entrega (token inválido, `535`, 5xx do provedor) vão direto
-  para `spool/dead/` na primeira tentativa, sem retries inúteis. Esgotadas as
-  tentativas, a mensagem também vai para `spool/dead/` — corrija a conta e
-  rode `retry ID` (ou mova os arquivos de `dead/` para `new/`).
+  1h, 2h, 4h…), até `max_attempts` (padrão 8). Mensagem recusada em definitivo
+  pelo provedor (5xx) vai direto para `spool/dead/`. Falhas da **conta** (token inválido, `535`, remetente recusado) não gastam tentativas: a mensagem aguarda em `new/`, é tentada de novo em intervalos de até 1 h e só vai para `dead/` após 5 dias. Para enviar logo
+  após corrigir a conta, use `flush`.
 - As conexões com o provedor preferem **IPv4** — em redes com IPv6 quebrado,
   o Google/Microsoft 365 falhavam com erros confusos (ex.: “STARTTLS não
   anunciado”); o relay resolve o host filtrando `AF_INET` primeiro.

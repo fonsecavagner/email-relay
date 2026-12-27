@@ -12,6 +12,7 @@ Servidor SMTP local + fila em disco (spool) + envio upstream.
 from __future__ import annotations
 
 import email.utils
+import errno
 import ipaddress
 import json
 import logging
@@ -41,6 +42,9 @@ WORKER_ERROR_BACKOFF_MAX = 30   # s: espera quando o worker erra seguido
 SHUTDOWN_GRACE_SECONDS = 30     # s: espera o envio em andamento ao desligar
 ADDR_RE = re.compile(r"<([^>]*)>")
 HISTORY_KEEP = 500
+# Falha da CONTA (token vencido, senha trocada): a mensagem espera a correcao
+ACCOUNT_HOLD_SECONDS = 5 * 86400   # depois disso vai para dead/
+ACCOUNT_RETRY_MAX = 3600           # intervalo maximo entre tentativas
 
 
 def split_recipients(rcpts) -> list[str]:
@@ -136,8 +140,13 @@ class Spool:
                 "hint_from": hint_from or envelope_from, "attempts": 0, "next_retry": 0,
                 "created": time.time(), "last_error": error, "size": len(raw),
                 "subject": subject_of(raw)}
-        atomic_write(self._paths(sub, qid)[0], raw)
-        self._write_meta(sub, meta)
+        eml = self._paths(sub, qid)[0]
+        atomic_write(eml, raw)
+        try:
+            self._write_meta(sub, meta)
+        except OSError:
+            eml.unlink(missing_ok=True)
+            raise
         return qid
 
     def items(self, sub):
@@ -170,6 +179,16 @@ class Spool:
             self._move(qid, "new", "cur")
             return True
 
+    def read_meta(self, qid, sub="cur"):
+        try:
+            return json.loads(self._paths(sub, qid)[1].read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def unclaim(self, qid):
+        with self.lock():
+            self._move(qid, "cur", "new")
+
     def read_raw(self, qid, sub="cur") -> bytes:
         return self._paths(sub, qid)[0].read_bytes()
 
@@ -200,6 +219,8 @@ class Spool:
                 except Exception:
                     return False
                 meta.update(next_retry=time.time(), attempts=0)
+                meta.pop("account_since", None)
+                meta.pop("account_failures", None)
                 self._write_meta(sub, meta)
                 if sub == "dead":
                     self._move(qid, "dead", "new")
@@ -233,6 +254,23 @@ class Spool:
                       meta["id"], meta["attempts"], meta["last_error"])
         else:
             log.info("[%s] nova tentativa em %ds: %s", meta["id"], delay, meta["last_error"])
+
+    def hold(self, meta, error):
+        """Falha de conta: espera a correcao sem gastar as tentativas."""
+        now = time.time()
+        since = float(meta.setdefault("account_since", now))
+        meta["account_failures"] = int(meta.get("account_failures", 0)) + 1
+        meta["last_error"] = str(error)[:2000]
+        delay = BACKOFF_SECONDS[min(meta["account_failures"] - 1, len(BACKOFF_SECONDS) - 1)]
+        delay = min(delay, ACCOUNT_RETRY_MAX)
+        meta["next_retry"] = now + delay
+        dest = "dead" if now - since >= ACCOUNT_HOLD_SECONDS else "new"
+        with self.lock():
+            self._write_meta("cur", meta)
+            self._move(meta["id"], "cur", dest)
+        log.error("[%s] problema na conta de envio; %s: %s", meta["id"],
+                  "movido para dead/" if dest == "dead" else f"nova tentativa em {delay}s",
+                  meta["last_error"])
 
     # -- historico de envios ----------------------------------------------
     def record(self, meta, rcpts, account: str):
@@ -310,7 +348,13 @@ def resolve_recipients(rcpts, aliases: dict, admin: str):
 # ---------------------------------------------------------------------------
 def candidate_accounts(store: ConfigStore, meta: dict):
     """Conta do remetente, depois a padrao, depois as demais (se failover)."""
-    accounts = [store.decrypted(a) for a in store.enabled_accounts()]
+    accounts = []
+    for stored in store.enabled_accounts():
+        try:
+            accounts.append(store.decrypted(stored))
+        except Exception as exc:
+            log.error("Conta '%s' ignorada: segredo ilegível (%s)",
+                      stored.get("name") or stored.get("username"), type(exc).__name__)
     accounts = [a for a in accounts if not account_problems(a)]
     hint = (meta.get("hint_from") or meta.get("envelope_from") or "").strip().lower()
 
@@ -422,13 +466,38 @@ def send_via_account(acc, meta, raw, rcpts, conns, on_token_refreshed=None) -> d
     return refused
 
 
+def _drop_remove(path: Path) -> None:
+    """Remove uma entrada do drop sem nunca derrubar o worker."""
+    try:
+        if path.is_dir() and not path.is_symlink():
+            path.rmdir()          # so sai se estiver vazio
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.warning("Não foi possível remover %s: %s", path.name, exc)
+
+
 def ingest_drop(folder, spool: Spool, max_bytes: int, limit=100) -> int:
-    """Recolhe o que o sendmail guardou enquanto o daemon estava parado."""
+    """Recolhe o que o sendmail guardou enquanto o daemon estava parado.
+
+    Qualquer usuario local escreve nesta pasta. O arquivo so e apagado depois
+    de gravado na fila, ou se for invalido.
+    """
     folder = Path(folder)
     if not folder.is_dir():
         return 0
+    files = []
+    for path in sorted(folder.glob("*.msg")):
+        try:
+            mode = path.lstat().st_mode
+        except OSError:
+            continue
+        if stat.S_ISREG(mode):
+            files.append(path)
+        else:
+            _drop_remove(path)    # diretorio, link ou FIFO: nao ocupa a cota
     count = 0
-    for path in sorted(folder.glob("*.msg"))[:limit]:
+    for path in files[:limit]:
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as fh:
@@ -436,12 +505,28 @@ def ingest_drop(folder, spool: Spool, max_bytes: int, limit=100) -> int:
                 if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
                     raise ValueError("arquivo invalido ou grande demais")
                 envelope = json.loads(fh.readline())
+                sender = str(envelope["from"])
+                rcpts = [str(r) for r in envelope["rcpts"]]
                 raw = fh.read()
-            spool.enqueue(str(envelope["from"]), [str(r) for r in envelope["rcpts"]], raw)
-            count += 1
+        except OSError as exc:
+            log.error("Entrega local ilegível (%s): %s", path.name, exc)
+            if exc.errno in (errno.ELOOP, errno.EACCES, errno.EPERM):
+                _drop_remove(path)
+            continue
         except Exception as exc:
             log.error("Entrega local descartada (%s): %s", path.name, exc)
-        path.unlink(missing_ok=True)
+            _drop_remove(path)
+            continue
+        try:
+            spool.enqueue(sender, rcpts, raw)
+        except OSError as exc:
+            log.error("Fila indisponível, %s fica para depois: %s", path.name, exc)
+            continue
+        except Exception as exc:
+            log.error("Entrega local descartada (%s): %s", path.name, exc)
+        else:
+            count += 1
+        _drop_remove(path)
     return count
 
 
@@ -485,7 +570,27 @@ class Worker(threading.Thread):
             if self._stop_event.is_set():
                 break
             if meta.get("id") and self.spool.claim(meta["id"]):
-                self._process(meta)
+                self._handle(meta["id"])
+
+    def _handle(self, qid):
+        # A lista de due_items() pode estar velha: outro worker pode ter
+        # processado e devolvido a mensagem. Vale o que esta no disco agora.
+        meta = self.spool.read_meta(qid)
+        if meta is None or float(meta.get("next_retry", 0)) > time.time():
+            self.spool.unclaim(qid)
+            return
+        try:
+            self._process(meta)
+        except Exception as exc:
+            # 4: nenhum erro pode deixar a mensagem presa em cur/
+            log.exception("[%s] erro inesperado ao processar", qid)
+            if self.spool.read_meta(qid) is None:
+                return
+            if meta.get("rcpts"):
+                self.spool.release(meta, f"erro interno: {exc}",
+                                   int(self.store.data.get("max_attempts", 8)))
+            else:
+                self.spool.discard(qid)   # ja entregue a todos
 
     def _process(self, meta):
         qid = meta["id"]
@@ -509,7 +614,7 @@ class Worker(threading.Thread):
         meta["rcpts"] = rcpts
         candidates = candidate_accounts(self.store, meta)
         if not candidates:
-            self.spool.release(meta, "Nenhuma conta de envio ativa configurada.", max_attempts)
+            self.spool.hold(meta, "Nenhuma conta de envio ativa e legível.")
             return
 
         errors, kinds = [], []
@@ -529,16 +634,27 @@ class Worker(threading.Thread):
                 continue
             self._finish(meta, raw, rcpts, refused, label, max_attempts)
             return
-        dead = "message" in kinds or all(k == "account" for k in kinds)
-        self.spool.release(meta, " | ".join(errors), max_attempts, force_dead=dead)
+        if all(k == "account" for k in kinds):
+            self.spool.hold(meta, " | ".join(errors))
+        else:
+            meta.pop("account_since", None)
+            meta.pop("account_failures", None)
+            self.spool.release(meta, " | ".join(errors), max_attempts,
+                               force_dead="message" in kinds)
 
     def _finish(self, meta, raw, rcpts, refused, label, max_attempts):
         """Destinatarios entregues saem da mensagem: nunca ha reenvio a eles."""
         qid = meta["id"]
         delivered = [r for r in rcpts if r not in refused]
+        meta["rcpts"] = [r for r in rcpts if r in refused]
+        meta.pop("account_since", None)
+        meta.pop("account_failures", None)
         if delivered:
             log.info("[%s] entregue via '%s' para %s", qid, label, ", ".join(delivered))
-            self.spool.record(meta, delivered, label)
+            try:
+                self.spool.record(meta, delivered, label)
+            except OSError as exc:
+                log.error("[%s] entregue, mas o histórico não foi gravado: %s", qid, exc)
         later = [r for r in refused if int(refused[r][0]) < 500]
         never = [r for r in refused if r not in later]
         reason = "; ".join(f"{r}: {refused[r][0]}" for r in refused)

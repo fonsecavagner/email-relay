@@ -33,8 +33,7 @@ relevantes:
 - `entregue via conta '<nome>'` — entrega concluída;
 - `falha via '<nome>': ...` — tentativa falhou; outra conta é tentada;
 - `nova tentativa em Ns (tentativa K): ...` — retry agendado (backoff);
-- `erro permanente (...) - movendo para dead/ sem retry` — erro de
-  autenticação/entrega que não se resolve sozinho (token inválido, `535`, 5xx);
+- `problema na conta de envio; ...` — a mensagem aguarda a correção da conta;
 - `movido para dead/ após N tentativas` — desistência; inspecione a mensagem.
 
 > **Por que não enviar direto para `/dev/log`?** O relay emite os logs em
@@ -119,11 +118,9 @@ sudo -u emailrelay mv /etc/email-relay/spool/dead/<id>.eml \
 (padrão 8). O erro da última tentativa fica em `last_error` no `.json` da
 mensagem e aparece em `main.py status`.
 
-Erros **permanentes** — falhas de autenticação/OAuth2 (ex.: `invalid_grant`,
-`unauthorized_client`, `535`) e respostas 5xx do provedor — **não** entram em
-retry: a mensagem vai direto para `dead/` na primeira tentativa. Isso evita
-consumir as tentativas com uma credencial que não vai se corrigir sozinha;
-corrija a conta, rode `retry ID` (ou `flush`) e a entrega acontece.
+Mensagens recusadas em definitivo pelo provedor vão direto para `dead/`.
+Falhas da **conta** (token inválido, `535`, remetente recusado) não gastam tentativas: a mensagem aguarda em `new/`, é tentada de novo em intervalos de até 1 h e só vai para `dead/` após 5 dias.
+Corrigida a conta, rode `flush` para enviar na hora.
 
 ## Problemas comuns
 
@@ -199,10 +196,8 @@ config e rode `sudo systemctl restart email-relay email-relay-web`, ou
 reinstale com `sudo ./install.sh --host 127.0.0.1 --web-host 127.0.0.1`.
 A aba **Configurações** também reinicia e liga/desliga cada serviço separadamente.
 
-**Mensagem foi para `dead/` na primeira tentativa.**
-É o comportamento correto para erro permanente (token/senha inválidos, caixa
-sem SMTP AUTH, app OAuth2 não autorizado no tenant...). Leia o `last_error`
-em `main.py status`, corrija a conta, rode `retry <ID>` ou `flush`.
+**Mensagens paradas em `new/` com erro de autenticação.**
+Leia o `last_error` em `main.py status`, corrija a conta e rode `flush`.
 
 **`535` / erro de autenticação no Microsoft 365 com senha.**
 Basic Auth está bloqueado no tenant ou o SMTP AUTH da caixa está desligado.

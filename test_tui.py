@@ -115,6 +115,29 @@ class TUIBase(unittest.TestCase):
         self.tui.cursor = len(str(self.tui.editing.get(f.key) or ""))
 
 
+class BrokenSecretTests(TUIBase):
+    """Segredo ilegivel nao pode derrubar a TUI (chave trocada)."""
+
+    def test_home_accounts_and_form(self):
+        self.store.persist_account(make_account())
+        self.store.persist_account(make_account(name="Quase", username="q@empresa.com"))
+        self.store.data["accounts"][0]["refresh_token"] = "enc:v1:lixo"
+        self.store.save()
+        self.tui.switch_tab("home")
+        text = self.draw()
+        self.assertIn("1 de 2", text)  # a quebrada nao conta como pronta
+        self.tui.switch_tab("accounts")
+        self.tui._load_selection(0)
+        text = self.draw()
+        self.assertIn("segredo ilegível", text)
+        self.assertIn("Segredo ilegível: digite a senha/token de novo", text)
+        self.assertEqual(self.tui.editing.get("refresh_token"), "")
+        self.assertEqual(self.tui.editing.get("username"), "eu@empresa.com")
+        # trocar para a conta boa limpa o aviso
+        self.tui._load_selection(1)
+        self.assertNotIn("Segredo ilegível: digite", self.draw())
+
+
 class HomeTests(TUIBase):
     def setUp(self):
         super().setUp()

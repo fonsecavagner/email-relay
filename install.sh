@@ -133,7 +133,7 @@ install_code() {
     local f
     for f in main.py config.py relay.py tui.py login_guard.py test_e2e.py test_webui.py README.md \
              webui.py web_launcher.py sendmail_local.py mailq_local.py test_hardening.py \
-             test_fixes.py test_tui.py i18n.py requirements.txt email-relay.service email-relay-web.service install.sh modelo-conta-oauth2.txt \
+             test_fixes.py test_relay_bugs.py test_tui.py i18n.py requirements.txt email-relay.service email-relay-web.service install.sh modelo-conta-oauth2.txt \
              LICENSE CITATION.cff CONTRIBUTING.md SECURITY.md CHANGELOG.md \
              scripts/publish_site.sh; do
         if [ -f "${src_dir}/${f}" ]; then

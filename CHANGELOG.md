@@ -4,6 +4,18 @@ Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e
 o versionamento segue [SemVer](https://semver.org/lang/pt-BR/).
 
+## [Não lançado]
+
+### Corrigido
+- Dois workers podiam enviar a mesma mensagem duas vezes.
+- Disco cheio apagava o e-mail guardado na pasta de queda.
+- Um diretório `*.msg` na pasta de queda travava o worker 1.
+- Segredo ilegível ou erro inesperado deixava a mensagem presa em `cur/`.
+
+### Alterado
+- Falha da conta não move mais a mensagem para `dead/` na primeira tentativa:
+  ela aguarda até 5 dias, com novas tentativas a cada 1 h no máximo.
+
 ## [1.7.1] - 2026-12-26
 
 ### Corrigido

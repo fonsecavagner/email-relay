@@ -24,9 +24,8 @@ provedor configurado: **Microsoft 365**, **Google (Gmail/Workspace)** ou um
 As mensagens aceitas são gravadas em fila no disco (`spool/`) e um worker as
 entrega com retry e backoff exponencial. Se a conta do remetente (ou a conta
 padrão) falhar, as demais contas ativas são tentadas em seguida. Mensagens que
-esgotam as tentativas — ou que falham com erro permanente de
-autenticação/entrega (ex.: token inválido, `535`) — ficam em `spool/dead/`
-para inspeção manual, sem consumir retries inúteis. A fila pode ser operada
+esgotam as tentativas, ou que o provedor recusa em definitivo, ficam em
+`spool/dead/` para inspeção manual. Falhas da **conta** (token inválido, `535`, remetente recusado) não gastam tentativas: a mensagem aguarda em `new/`, é tentada de novo em intervalos de até 1 h e só vai para `dead/` após 5 dias. A fila pode ser operada
 por linha de comando (`flush`, `purge`, `retry`) e pela tela (aba Fila).
 
 As conexões com os provedores preferem **IPv4** (necessário para Google e

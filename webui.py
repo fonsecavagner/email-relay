@@ -303,7 +303,13 @@ def overview() -> None:
     store.reload_if_changed()
     queue = spool()
     waiting, dead, history = queue.items("new"), queue.items("dead"), queue.history()
-    active = [a for a in store.enabled_accounts() if not account_problems(store.decrypted(a))]
+    active, broken = [], 0
+    for acc in store.enabled_accounts():
+        plain, error = store.safe_decrypted(acc)
+        if error:
+            broken += 1
+        elif not account_problems(plain):
+            active.append(acc)
     smtp = service_state(SMTP_UNIT)
 
     if smtp not in ("active", _("desconhecido")):
@@ -313,6 +319,9 @@ def overview() -> None:
     elif dead:
         st.warning(_("{count} mensagem(ns) precisam de atenção. Veja o erro na aba **Fila**.",
                      count=len(dead)))
+    if broken:
+        st.error(_("{count} conta(s) com segredo ilegível: regrave a senha/token na aba **Contas**.",
+                   count=broken))
     else:
         st.success(_("Tudo certo: o relay está pronto para enviar."))
 
@@ -402,8 +411,8 @@ def queue_view() -> None:
 # Contas
 # ---------------------------------------------------------------------------
 def account_label(acc: dict) -> str:
-    stored = store.decrypted(acc)
-    status = _("incompleta") if account_problems(stored) else (
+    stored, error = store.safe_decrypted(acc)
+    status = _("segredo ilegível") if error else _("incompleta") if account_problems(stored) else (
         _("ativa") if acc.get("enabled", True) else _("pausada"))
     star = "⭐ " if acc.get("is_default") else ""
     return f"{star}{acc.get('name') or acc.get('username') or _('Sem nome')} ({status})"
@@ -416,13 +425,18 @@ def accounts_tab() -> None:
     left, right = st.columns([1, 3], gap="large")
     selected = left.radio(_("Contas"), ids, key="selected",
                           format_func=lambda i: _("➕ Nova conta") if i == "new" else account_label(store.get(i)))
-    stored = store.decrypted(store.get(selected)) if selected != "new" else None
+    stored, secret_error = (None, "")
+    if selected != "new":
+        stored, secret_error = store.safe_decrypted(store.get(selected))
     base = stored or dict(new_account(), provider="microsoft365", auth_method="oauth2",
                           enabled=True, is_default=not store.accounts)
     # a chave muda após salvar, para os campos de segredo voltarem vazios
     k = f"{selected}-{st.session_state.get('form-version', 0)}"
 
     with right:
+        if secret_error:
+            st.error(_("Segredo desta conta ilegível ({error}). Digite a senha/token de novo para regravar.",
+                       error=secret_error))
         if stored and account_problems(stored):
             st.warning(_("Falta preencher: {fields}", fields=" ".join(account_problems(stored))))
         provider = st.selectbox(_("Provedor"), PROVIDER_ORDER, PROVIDER_ORDER.index(base.get("provider", "custom")),
@@ -519,7 +533,9 @@ def accounts_tab() -> None:
 
 def save_token(account_id: str, token: str) -> None:
     with store.transaction():
-        acc = store.decrypted(store.get(account_id))
+        acc, error = store.safe_decrypted(store.get(account_id))
+        if error:
+            raise ValueError(_("Segredo desta conta ilegível ({error}): regrave na aba Contas.", error=error))
         acc.update(refresh_token=token, auth_method="oauth2")
         store.persist_account(acc)
 
@@ -532,7 +548,11 @@ def connect_tab() -> None:
         st.info(_("Crie em **Contas** uma conta Microsoft 365 ou Google com Client ID e salve."))
     else:
         account_id = st.selectbox(_("Conta"), options, format_func=lambda i: account_label(store.get(i)))
-        acc = store.decrypted(store.get(account_id))
+        acc, error = store.safe_decrypted(store.get(account_id))
+        if error:
+            st.error(_("Segredo desta conta ilegível ({error}): regrave a senha/token na aba **Contas**.",
+                       error=error))
+            return
         try:
             if acc["provider"] == "microsoft365":
                 if st.button(_("Gerar código"), type="primary"):
